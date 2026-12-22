@@ -8,3 +8,5 @@ local.properties
 key.properties
 *.apk
 *.aab
+__pycache__/
+/pc/.python-deps/

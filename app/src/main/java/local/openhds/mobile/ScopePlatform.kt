@@ -1,11 +1,9 @@
 package local.openhds.mobile
 
 import android.app.Activity
-import android.bluetooth.BluetoothManager
 import android.content.ContentValues
 import android.content.ContextWrapper
 import android.graphics.Bitmap
-import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -13,28 +11,10 @@ import android.view.PixelCopy
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
-@Composable
-internal fun hostStatus(): HostStatus {
-    val context = LocalContext.current
-    val state by produceState(HostStatus(), context) {
-        val battery = context.getSystemService(BatteryManager::class.java)
-        val bluetooth = context.getSystemService(BluetoothManager::class.java)
-        while (true) {
-            val percent = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-            val power = if (percent != null && percent in 0..100)
-                (if (battery.isCharging) "充电 " else "") + "$percent%" else "—"
-            val radio = runCatching { bluetooth?.adapter?.isEnabled }.getOrNull()
-            value = HostStatus(when (radio) { true -> "开"; false -> "关"; null -> "—" }, power)
-            delay(15000)
-        }
-    }
-    return state
-}
 
 @Composable
 internal fun rememberScopeCapture(): suspend () -> String {

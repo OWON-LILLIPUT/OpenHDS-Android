@@ -1,0 +1,16 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+    id 'org.jetbrains.compose'
+}
+sourceSets.main.kotlin.srcDir '../shared'
+dependencies {
+    implementation 'org.json:json:20240303'
+    implementation compose.desktop.currentOs
+    implementation compose.material
+}
+tasks.register('stage', Sync) {
+    dependsOn jar
+    from jar
+    from configurations.runtimeClasspath
+    into layout.buildDirectory.dir('lib')
+}

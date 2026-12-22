@@ -1,7 +1,9 @@
 package local.openhds.mobile
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.LinearEasing
@@ -11,6 +13,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -32,8 +35,11 @@ import androidx.compose.ui.unit.sp
 val accent: Color @Composable get() = MaterialTheme.colors.primary
 val muted: Color @Composable get() = MaterialTheme.colors.secondary
 val ink: Color @Composable get() = MaterialTheme.colors.onSurface
-private val selectionFill: Color @Composable get() =
+internal val selectionFill: Color @Composable get() =
     if (MaterialTheme.colors.isLight) MaterialTheme.colors.surface else Color(0xff414147)
+internal val segmentTrackColor: Color @Composable get() = ink.copy(alpha = .07f)
+internal val segmentTrackShape = RoundedCornerShape(13.dp)
+internal val segmentSelectionShape = RoundedCornerShape(10.dp)
 val panelShape = RoundedCornerShape(22.dp)
 
 @Composable
@@ -102,18 +108,41 @@ fun Header(page: Page, connected: Boolean, select: (Page) -> Unit) {
     }
 }
 
+private val switchSlide = tween<Float>(550, easing = CubicBezierEasing(.5f, 1.4f, .5f, 1f))
+private val switchSpread = tween<Float>(600, easing = CubicBezierEasing(.6f, 0f, .3f, 1f))
+
 @Composable
 fun InstrumentSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
-    val fraction by animateFloatAsState(if (checked) 1f else 0f, spring(.86f, 600f), label = label)
-    val off = ink.copy(alpha = .23f)
-    val on = if (MaterialTheme.colors.isLight) Color(0xff21834b) else Color(0xff269653)
-    Box(Modifier.size(56.dp, 48.dp).semantics { contentDescription = label }
-        .toggleable(checked, role = Role.Switch, onValueChange = change),
+    val interaction = remember { MutableInteractionSource() }
+    val target = if (checked) 1f else 0f
+    val position by animateFloatAsState(target, switchSlide, label = "$label 滑块")
+    val spread by animateFloatAsState(target, switchSpread, label = "$label 填充")
+    val dot by animateFloatAsState(target, tween(500), label = "$label 圆点")
+    val light = MaterialTheme.colors.isLight
+    val off = if (light) Color(0xff686d78) else Color(0xff555862)
+    val on = if (light) Color(0xff21834b) else Color(0xff269653)
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    Box(Modifier.size(72.dp, 48.dp).semantics { contentDescription = label }
+        .toggleable(checked, interactionSource = interaction, indication = null,
+            role = Role.Switch, onValueChange = change),
         contentAlignment = Alignment.CenterEnd) {
-        Box(Modifier.size(50.dp, 30.dp).background(lerp(off, on, fraction.coerceIn(0f, 1f)),
-            RoundedCornerShape(50)).padding(2.dp)) {
-            Box(Modifier.offset(x = (20 * fraction).dp).size(26.dp)
-                .shadow(2.dp, RoundedCornerShape(50)).background(Color.White))
+        Box(Modifier.size(66.dp, 30.dp).clip(CircleShape).background(off)
+            .indication(interaction, LocalIndication.current),
+            contentAlignment = Alignment.Center) {
+            Canvas(Modifier.matchParentSize()) {
+                val travel = (size.width - size.height) * direction
+                val origin = center.copy(x = center.x + travel * (position - .5f))
+                drawCircle(on, size.width * spread, origin)
+                drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .18f), Color.Transparent),
+                    endY = 5.dp.toPx()))
+                drawCircle(Color.White.copy(alpha = .78f), 1.5.dp.toPx(),
+                    center.copy(x = center.x + travel * (.5f - dot)))
+            }
+            Canvas(Modifier.size(24.dp).graphicsLayer {
+                translationX = 36.dp.toPx() * direction * (position - .5f)
+            }.shadow(2.dp, CircleShape).background(Color.White)) {
+                drawCircle(lerp(off, on, spread), 4.dp.toPx())
+            }
         }
     }
 }
@@ -149,9 +178,9 @@ fun Heading(text: String) {
 }
 
 @Composable
-fun KeyValue(label: String, control: @Composable () -> Unit) {
+fun KeyValue(label: String, labelWeight: FontWeight = FontWeight.Normal, control: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 50.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), fontSize = 16.sp)
+        Text(label, Modifier.weight(1f), fontSize = 16.sp, fontWeight = labelWeight)
         control()
     }
 }
@@ -168,14 +197,7 @@ private fun Placeholder(width: Int, height: Int = 14) {
 fun InstrumentSkeleton(page: Page) {
     InstrumentLayout(display = {
         when (page) {
-            Page.OSC -> Column(Modifier.fillMaxWidth().background(Color(0xff101723), panelShape).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("时基     ·     采样率", color = Color.White)
-                Canvas(Modifier.fillMaxWidth().aspectRatio(1.5f)) { scopeGrid() }
-                for (channel in listOf("CH1", "CH2")) {
-                    Text(channel, color = Color(0xff939ba8), fontSize = 13.sp)
-                }
-            }
+            Page.OSC -> ScopeWaveformCard(null)
             Page.DMM -> Group {
                 KeyValue("测量值") { Placeholder(40) }
                 Box(Modifier.fillMaxWidth().height(70.dp), contentAlignment = Alignment.Center) {
@@ -209,13 +231,13 @@ fun InstrumentSkeleton(page: Page) {
                     Hairline()
                     KeyValue("时基 / 格") { Placeholder(72) }
                 }
-                Group {
-                    KeyValue("CH1") { Placeholder(42, 22) }
-                    Hairline()
-                    KeyValue("CH2") { Placeholder(42, 22) }
+                for (channel in listOf("CH1", "CH2")) {
+                    Group { KeyValue(channel, labelWeight = FontWeight.SemiBold) { Placeholder(42, 22) } }
                 }
-                Heading("边沿触发")
-                Group { KeyValue("触发源") { Placeholder(56) } }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Heading("边沿触发")
+                    Group { KeyValue("触发源") { Placeholder(56) } }
+                }
             }
             Page.AG -> {
                 Heading("信号参数")
@@ -242,7 +264,7 @@ fun MeterFooter(status: String, rawMode: Boolean, selectRaw: (Boolean) -> Unit) 
             animationSpec = spring(dampingRatio = .74f, stiffness = 520f),
             visibilityThreshold = .001f, label = "Meter mode"
         )
-        Box(Modifier.clip(RoundedCornerShape(13.dp)).background(ink.copy(alpha = .07f))) {
+        Box(Modifier.clip(segmentTrackShape).background(segmentTrackColor)) {
             val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
             Box(Modifier.matchParentSize()) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(.5f).graphicsLayer {
@@ -251,7 +273,7 @@ fun MeterFooter(status: String, rawMode: Boolean, selectRaw: (Boolean) -> Unit) 
                     val stretch = 4f * progress * (1f - progress)
                     scaleX = 1f + .14f * stretch
                     scaleY = 1f - .04f * stretch
-                }.padding(4.dp).shadow(1.dp, RoundedCornerShape(10.dp))
+                }.padding(4.dp).shadow(1.dp, segmentSelectionShape)
                     .background(selectionFill))
             }
             Row(Modifier.selectableGroup().width(IntrinsicSize.Max)) {
