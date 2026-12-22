@@ -1,6 +1,7 @@
 package local.openhds.mobile
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -8,35 +9,39 @@ import androidx.compose.material.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.material.DropdownMenu
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-internal data class HostStatus(val bluetooth: String = "—", val power: String = "—")
 internal val triggerColor = Color(0xffffab40)
 
 @Stable
 internal class WheelVisibility {
+    var axis by mutableStateOf(ScopeDeviceAxis.TIME)
+        private set
     var expanded by mutableStateOf(false)
     var held by mutableStateOf(false)
     var menu by mutableStateOf(false)
@@ -46,44 +51,48 @@ internal class WheelVisibility {
         expanded = !expanded
         activity++
     }
+
+    fun toggle(target: ScopeDeviceAxis) {
+        expanded = !expanded || axis != target
+        axis = target
+        activity++
+    }
 }
 
 @Composable
-internal fun WheelSlide(modifier: Modifier, state: WheelVisibility, left: Boolean,
+internal fun WheelSlide(modifier: Modifier, state: WheelVisibility,
                         locked: Boolean, waiting: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(state.expanded && !locked, modifier,
+        enter = slideInHorizontally(tween(220)) { -it } + fadeIn(tween(160)),
+        exit = slideOutHorizontally(tween(220)) { -it } + fadeOut(tween(200))) {
+        WheelContent(state, waiting, content)
+    }
+}
+
+@Composable
+internal fun WheelContent(state: WheelVisibility, waiting: Boolean, content: @Composable () -> Unit) {
     LaunchedEffect(state.expanded, state.held, state.menu, state.activity, waiting) {
         if (state.expanded && !state.held && !state.menu && !waiting) {
             delay(3000)
             state.expanded = false
         }
     }
-    val direction = if (left) -1 else 1
-    AnimatedVisibility(state.expanded && !locked, modifier,
-        enter = slideInHorizontally(tween(220)) { direction * it } + fadeIn(tween(160)),
-        exit = slideOutHorizontally(tween(220)) { direction * it } + fadeOut(tween(200))) {
-        Box(Modifier.onPreviewKeyEvent { state.activity++; false }.pointerInput(state) {
-            try {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        state.held = event.changes.any { it.pressed }
-                        if (event.type == PointerEventType.Scroll) state.activity++
-                    }
+    Box(Modifier.onPreviewKeyEvent { state.activity++; false }.pointerInput(state) {
+        try {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    state.held = event.changes.any { it.pressed }
+                    if (event.type == PointerEventType.Scroll) state.activity++
                 }
-            } finally {
-                state.held = false
             }
-        }) { content() }
-    }
+        } finally {
+            state.held = false
+        }
+    }) { content() }
 }
 
 internal data class TriggerWindow(val center: Float, val width: Float, val secondsPerCode: Double) {
-    // Pan the overview beyond its edges without changing the drag sensitivity.
-    val span get() = width * 10f
-    val origin: Float get() {
-        val travel = (span - width) / 2
-        return center - center.coerceIn(-travel, travel)
-    }
     val interval: String get() {
         fun time(code: Float) = (if (code > 0f) "+" else "") + scopeValue(code * secondsPerCode, "s")
         return time(center - width / 2) + " … " + time(center + width / 2)
@@ -120,159 +129,119 @@ internal fun BoxWithConstraintsScope.TimeHandle(window: TriggerWindow, move: ((I
         })
 }
 
-@Composable
-private fun TimeNavigator(window: TriggerWindow, move: ((Int) -> Unit)?) {
-    val latest by rememberUpdatedState(move)
-    val current by rememberUpdatedState(window)
-    val input = if (move == null) Modifier else Modifier.pointerInput(window.width, window.secondsPerCode) {
-        awaitEachGesture {
-            val down = awaitFirstDown()
-            down.consume()
-            val start = current
-            val perPixel = start.span / size.width
-            val at = start.origin + (down.position.x - size.width / 2f) * perPixel
-            val onHandle = abs(at - start.center) <= maxOf(start.width / 2, 12.dp.toPx() * perPixel)
-            var dragging = false
-            var last = start.center.roundToInt()
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.singleOrNull { it.id == down.id } ?: break
-                if (change.isConsumed || event.changes.size > 1) break
-                change.consume()
-                val dx = change.position.x - down.position.x
-                if (abs(dx) >= (if (onHandle) 1f else viewConfiguration.touchSlop)) dragging = true
-                val target = when {
-                    dragging -> start.center + dx * perPixel
-                    !change.pressed && !onHandle -> {
-                        val travel = (start.span - start.width) / 2
-                        at.coerceIn(start.origin - travel, start.origin + travel)
-                    }
-                    else -> start.center
-                }
-                val code = target.roundToInt()
-                if (code != last) latest?.invoke(code)
-                last = code
-                if (!change.pressed) break
-            }
-        }
-    }
-    Canvas(Modifier.size(104.dp, 48.dp).semantics {
-        contentDescription = "触发时间视窗"
-        stateDescription = window.interval
-    }.then(input)) {
-        val pixels = size.width / window.span
-        val w = window.width * pixels
-        val x = (center.x + (window.center - window.origin) * pixels - w / 2).coerceIn(0f, size.width - w)
-        val half = 6.dp.toPx()
-        drawLine(cursorTint.copy(alpha = .45f), Offset(0f, center.y), Offset(size.width, center.y), 2.dp.toPx())
-        val top = Offset(x, center.y - half)
-        val box = Size(w, 2 * half)
-        drawRect(Color(0xff79baff).copy(alpha = .36f), top, box)
-        drawRect(Color(0xff79baff), top, box, style = Stroke(1.dp.toPx()))
-        val zero = center.x - window.origin * pixels
-        if (zero in 0f..size.width) {
-            drawLine(triggerColor, Offset(zero, center.y - half * 1.5f),
-                Offset(zero, center.y + half * 1.5f), 2.dp.toPx())
-        } else {
-            val tip = if (zero < 0f) 0f else size.width
-            val base = if (zero < 0f) half else size.width - half
-            drawPath(Path().apply {
-                moveTo(tip, center.y)
-                lineTo(base, center.y - half)
-                lineTo(base, center.y + half)
-                close()
-            }, triggerColor)
-        }
-    }
+
+// HDS272S V11.1.2 trigger glyphs, one byte per row, most significant bit on the left.
+private val risingEdge = intArrayOf(0x0f, 0x08, 0x08, 0x1c, 0x3e, 0x08, 0x08, 0xf8)
+private val fallingEdge = intArrayOf(0x78, 0x08, 0x08, 0x3e, 0x1c, 0x08, 0x08, 0x0f)
+
+private fun Screen.triggerReading(trigger: Double?): String {
+    val raw = level.replace(" ", "")
+    val measured = quantity(raw)
+    val value = trigger ?: measured ?: return raw
+    val unit = raw.lastOrNull()?.takeIf { it == 'V' || it == 'A' }?.toString()
+        ?: channels.firstOrNull { it.name == source }?.unit ?: "V"
+    if (value == 0.0) return "0.00p$unit"
+    // Keep the instrument's decimal precision when it supplies a formatted reading.
+    if (value == measured && '.' in raw && raw.endsWith(unit)) return raw
+    val formatted = scopeValue(value, unit)
+    val digits = formatted.substringBefore(' ')
+    val suffix = formatted.substringAfter(' ')
+    return if ('.' in digits) "$digits$suffix" else "$digits.00$suffix"
 }
 
 @Composable
-internal fun ScopeStatus(frame: Screen, level: String, modifier: Modifier,
-                         window: TriggerWindow?, move: ((Int) -> Unit)?) {
-    val state = if (!frame.running) "STOP" else when (frame.runStatus.uppercase()) {
-        "TRIG" -> "Trig"
-        "READY" -> "Ready"
-        "AUTO" -> "Auto"
-        "SCAN" -> "Scan"
-        else -> "Run"
-    }
-    val edge = if (frame.edge.equals("RISe", true)) "↗" else "↘"
-    val coupling = frame.triggerCoupling.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
-    Row(modifier.background(plotBackground).horizontalScroll(rememberScrollState())
-        .padding(horizontal = 10.dp, vertical = 0.dp),
-        horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(state, color = if (frame.running) Color(0xff73e3a3) else triggerColor, fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold)
-        if (window != null) {
-            TimeNavigator(window, move)
-            Text(window.interval, color = Color.White, fontSize = 12.sp, maxLines = 1)
-        }
-        Text("${frame.source}$coupling $edge $level", color = triggerColor, fontSize = 13.sp)
-    }
-}
-
-@Composable
-internal fun ScopeDetails(frame: Screen, window: TriggerWindow?) {
-    var details by remember { mutableStateOf(false) }
-    Box {
-        Text("详情 ▾", Modifier.clickable { details = true }.padding(horizontal = 12.dp, vertical = 15.dp),
-            color = cursorTint, fontSize = 13.sp)
-        DropdownMenu(expanded = details, onDismissRequest = { details = false }) {
-            val host = hostStatus()
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (window != null) Text("中心偏移  ${scopeValue(window.center * window.secondsPerCode, "s")}",
-                    color = cursorTint, fontSize = 12.sp)
-                if (frame.depth.isNotBlank()) Text("存储深度  ${frame.depth} 点", color = cursorTint, fontSize = 12.sp)
-                Text("本机蓝牙 ${host.bluetooth}", color = cursorTint, fontSize = 12.sp)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Canvas(Modifier.size(18.dp, 10.dp).semantics { contentDescription = "本机电量" }) {
-                        val body = size.width - 2.dp.toPx()
-                        drawRoundRect(cursorTint, size = Size(body, size.height),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()), style = Stroke(1.dp.toPx()))
-                        drawLine(cursorTint, Offset(size.width, center.y / 2), Offset(size.width, 1.5f * center.y), 1.dp.toPx())
-                        val percent = host.power.filter { it.isDigit() }.toIntOrNull()
-                        if (percent != null) {
-                            val inset = 1.5.dp.toPx()
-                            drawRect(cursorTint, Offset(inset, inset), Size((body - 2 * inset) * percent / 100, size.height - 2 * inset))
-                        }
+internal fun ScopeTriggerReading(frame: Screen, trigger: Double?) {
+    val level = frame.triggerReading(trigger)
+    val coupling = frame.triggerCoupling.trim().ifEmpty { "—" }
+    val source = "${frame.source.trim()}:$coupling"
+    val rising = frame.edge.equals("RISe", ignoreCase = true)
+    val glyph = if (rising) risingEdge else fallingEdge
+    val density = LocalDensity.current
+    val iconSize = with(density) { ((14.sp.toPx() / 8).roundToInt() * 8).toDp() }
+    val style = scopeReadingStyle.copy(fontSize = 13.sp)
+    val measurer = rememberTextMeasurer()
+    fun slot(sample: String) = with(density) { measurer.measure(sample, style).size.width.toDp() }
+    val sourceWidth = slot("CH1:GND")
+    val levelWidth = slot("-888.88mV")
+    Row(Modifier.padding(start = 12.dp).semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(source, Modifier.width(sourceWidth), color = triggerColor, style = style,
+            textAlign = TextAlign.End, maxLines = 1)
+        Canvas(Modifier.size(iconSize).semantics { contentDescription = if (rising) "上升沿" else "下降沿" }) {
+            val pixel = size.width / 8
+            glyph.forEachIndexed { y, bits ->
+                for (x in 0..7) {
+                    if (bits and (0x80 shr x) != 0) {
+                        drawRect(triggerColor, Offset(x * pixel, y * pixel), Size(pixel, pixel))
                     }
-                    Text(host.power, color = cursorTint, fontSize = 12.sp)
                 }
             }
         }
+        Text(level, Modifier.width(levelWidth), color = triggerColor, style = style, maxLines = 1)
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ScopeScales(modifier: Modifier, frame: Screen, view: ScopeInspection, locked: Boolean,
-                        busy: Boolean, left: WheelVisibility, right: WheelVisibility, send: (Setting) -> Unit) {
-    val font = LocalDensity.current.fontScale
-    Row(modifier.horizontalScroll(rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        @Composable fun value(text: String, tint: Color, action: String, enabled: Boolean, click: () -> Unit) {
-            Box(Modifier.heightIn(min = 48.dp).clickable(enabled = enabled && !locked,
-                role = Role.Button, onClickLabel = action, onClick = click).padding(horizontal = 7.dp, vertical = 5.dp),
+internal fun ScopeScales(frame: Screen, view: ScopeInspection, locked: Boolean,
+                        busy: Boolean, wheel: WheelVisibility, send: (Setting) -> Unit) {
+    val style = scopeReadingStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    // Reserve each slot even when a channel is off or the reading changes units.
+    fun slot(sample: String) = with(density) {
+        maxOf(48.dp, measurer.measure(sample, style, softWrap = false).size.width.toDp() + 10.dp)
+    }
+    // Zoomed divisions can have four significant digits and a decimal point.
+    val timeLabel = "M  " + view.time.division(frame.timebase, "s")
+    val scaleLabels = frame.channels.mapIndexed { index, channel ->
+        if (channel.data.isEmpty()) null else view.vertical[index].division(channel.scale, channel.unit)
+    }
+    val timeWidth = maxOf(slot("M  888.8 ms/格"), slot(timeLabel))
+    val channelWidth = slot("CH1  GND")
+    val scaleWidth = scaleLabels.fold(slot("888.8 mV/格")) { width, label ->
+        if (label == null) width else maxOf(width, slot(label))
+    }
+    val gap = 4.dp
+    val selectedChannel = view.channel(frame)
+    val indicator = if (selectedChannel < 0) Modifier else {
+        val centerX by animateDpAsState(
+            timeWidth + gap + channelWidth / 2 + (channelWidth + scaleWidth + gap) * selectedChannel,
+            tween(220), label = "通道指示位置")
+        val color by animateColorAsState(traceColors[selectedChannel], tween(220), label = "通道指示颜色")
+        val labelHeight = measurer.measure("CH1  DC", style).size.height
+        Modifier.drawBehind {
+            val x = if (layoutDirection == LayoutDirection.Ltr) centerX.toPx() else size.width - centerX.toPx()
+            val y = minOf(center.y + labelHeight / 2f + 4.dp.toPx(), size.height - 3.dp.toPx())
+            val half = channelWidth.toPx() * .22f
+            drawLine(color, Offset(x - half, y), Offset(x + half, y), 3.dp.toPx(), StrokeCap.Round)
+        }
+    }
+    Row(indicator, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+        @Composable fun value(text: String, tint: Color, action: String, width: Dp, click: () -> Unit) {
+            Box(Modifier.width(width).heightIn(min = 48.dp).clickable(enabled = !locked,
+                role = Role.Button, onClickLabel = action, onClick = click).padding(horizontal = 3.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center) {
-                Text(text, color = tint, fontSize = minOf(13f, 19f / font).sp, fontWeight = FontWeight.SemiBold,
-                    style = TextStyle(shadow = Shadow(Color.Black, blurRadius = 4f)), maxLines = 1)
+                Text(text, color = tint, style = style, softWrap = false, maxLines = 1)
             }
         }
-        value("M  " + view.time.division(frame.timebase, "s"), Color.White,
-            if (left.expanded) "收起时基" else "展开时基", true) { left.toggle() }
+        value(timeLabel, Color.White,
+            if (wheel.expanded && wheel.axis == ScopeDeviceAxis.TIME) "收起时基" else "展开时基",
+            timeWidth) { wheel.toggle(ScopeDeviceAxis.TIME) }
         frame.channels.forEachIndexed { i, ch ->
-            val on = ch.data.isNotEmpty()
-            val active = view.channel(frame) == i
+            val scaleLabel = scaleLabels[i]
+            val on = scaleLabel != null
+            val active = selectedChannel == i
             val tint = if (on) traceColors[i] else Color(0xff9299a6)
             val canToggle = !locked && !busy && view.measure == null
             val action = (if (on) "关闭" else "开启") + ch.name
             val toggle = {
-                right.expanded = false
+                if (wheel.axis.channel != null) wheel.expanded = false
                 if (!on) view.selected = i
                 send(Setting(":${ch.name}:DISPlay", if (on) "OFF" else "ON"))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+                Box(Modifier.heightIn(min = 48.dp).width(channelWidth)
                     .semantics {
                         selected = active
                         if (canToggle) customActions = listOf(CustomAccessibilityAction(action) {
@@ -286,21 +255,16 @@ internal fun ScopeScales(modifier: Modifier, frame: Screen, view: ScopeInspectio
                         onClick = {
                             if (on) {
                                 view.selected = i
-                                right.expanded = false
+                                if (wheel.axis.channel != null) wheel.expanded = false
                             }
-                        }).padding(horizontal = 5.dp), contentAlignment = Alignment.Center) {
+                        }), contentAlignment = Alignment.Center) {
                     Text("${ch.name}  " + if (on) ch.coupling else "关闭",
-                        color = tint, fontSize = minOf(13f, 19f / font).sp,
-                        fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    if (active) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
-                        .size(18.dp, 2.dp).background(tint))
+                        color = tint, style = style, maxLines = 1)
                 }
-                if (on) value(view.vertical[i].division(ch.scale, ch.unit), tint, "切换${ch.name}档位滚轮", true) {
-                    if (active) right.toggle() else {
-                        view.selected = i
-                        right.expanded = true
-                        right.activity++
-                    }
+                if (scaleLabel == null) Spacer(Modifier.width(scaleWidth))
+                else value(scaleLabel, tint, "切换${ch.name}档位滚轮", scaleWidth) {
+                    view.selected = i
+                    channelAxis(i)?.let { wheel.toggle(it) }
                 }
             }
         }
@@ -309,7 +273,7 @@ internal fun ScopeScales(modifier: Modifier, frame: Screen, view: ScopeInspectio
 
 @Composable
 internal fun ScopeMarkers(frame: Screen, view: ScopeInspection, device: ScopeAdjustments?, locked: Boolean,
-                          left: WheelVisibility, right: WheelVisibility, send: (Setting) -> Unit) {
+                          wheel: WheelVisibility, send: (Setting) -> Unit) {
     val axes = view.axes(frame, device).second
     val live = view.measure == null
     val latest by rememberUpdatedState(frame)
@@ -375,8 +339,7 @@ internal fun ScopeMarkers(frame: Screen, view: ScopeInspection, device: ScopeAdj
                                 target = (target + dy).coerceIn(0f, height)
                                 if (abs(target - last) >= pixels * .5f) {
                                     dragging = true
-                                    left.expanded = false
-                                    right.expanded = false
+                                    wheel.expanded = false
                                     if (trigger) {
                                         val codes = ((currentOrigin - target) / pixels).roundToInt()
                                         val volts = codes * scale / codesPerDivision

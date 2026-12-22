@@ -1,7 +1,6 @@
 package local.openhds.mobile
 
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
@@ -17,7 +16,6 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.*
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -31,11 +29,28 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 internal val traceColors = listOf(Color(0xffffd85e), Color(0xff64dcff))
 internal val plotBackground = Color(0xff0b0e14)
+internal val scopePanelBackground = Color(0xff1e1e1e)
+private val scopeBarInset = 8.dp
 internal val cursorTint = Color(0xffd3e2ff)
+internal val scopeReadingStyle = TextStyle(fontFeatureSettings = "tnum")
+
+internal fun DrawScope.scopeGrid() {
+    val grid = Color.White.copy(alpha = .14f)
+    val centerLine = Color.White.copy(alpha = .34f)
+    for (index in 0..12) {
+        val x = floor((size.width - 1f) * index / 12f) + .5f
+        drawLine(if (index == 6) centerLine else grid, Offset(x, 0f), Offset(x, size.height), 1f)
+    }
+    for (index in 0..8) {
+        val y = floor((size.height - 1f) * index / 8f) + .5f
+        drawLine(if (index == 4) centerLine else grid, Offset(0f, y), Offset(size.width, y), 1f)
+    }
+}
 
 // Coordinates are fractions of the plot. Preserve the sample under the fingers during zoom.
 internal data class ScopeAxis(val zoom: Float = 1f, val shift: Float = 0f) {
@@ -98,14 +113,10 @@ internal fun Trace.distanceTo(point: Offset, size: Size, time: ScopeAxis, volts:
     return kotlin.math.sqrt(nearest)
 }
 
-private fun ScopeAxis.locate(offset: Float): ScopeAxis {
-    val limit = (zoom - 1f).coerceAtLeast(0f) / 2f
-    return copy(shift = offset.coerceIn(-limit, limit))
-}
-
 @Composable
-internal fun ScopeDetail(screen: Screen, busy: Boolean, issue: String?, exit: () -> Unit,
+internal fun ScopeDetail(screen: Screen, busy: Boolean, exit: () -> Unit,
                          adjustments: ScopeAdjustments? = null,
+                         controlModifier: Modifier = Modifier,
                          send: (Setting) -> Unit) {
     val view = remember { ScopeInspection() }
     val frame = view.displayed(screen)
@@ -113,8 +124,7 @@ internal fun ScopeDetail(screen: Screen, busy: Boolean, issue: String?, exit: ()
     val channel = frame.channels.getOrNull(index)
     val span = view.measure
     var locked by remember { mutableStateOf(false) }
-    val left = remember { WheelVisibility() }
-    val right = remember { WheelVisibility() }
+    val wheel = remember { WheelVisibility() }
     val capture = rememberScopeCapture()
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
@@ -147,16 +157,13 @@ internal fun ScopeDetail(screen: Screen, busy: Boolean, issue: String?, exit: ()
         else view.measure = null
     }
 
-    val trigger = if (span == null) adjustments?.triggerLevel(frame) else null
-    val level = if (trigger != null && trigger != quantity(frame.level))
-        scopeValue(trigger, frame.channels.firstOrNull { it.name == frame.source }?.unit ?: "V") else frame.level
     val time = view.axes(frame, adjustments).first
     val window = frame.horizontalOffset?.let { offset ->
         val width = scopeColumns / time.zoom
         TriggerWindow(offset - time.shift * width, width, (quantity(frame.timebase) ?: return@let null) / codesPerDivision)
     }
     val move: ((Int) -> Unit)? = when {
-        locked || span != null || window == null || frame.runStatus.equals("SCAN", true) -> null
+        busy || locked || span != null || window == null || frame.runStatus.equals("SCAN", true) -> null
         adjustments == null -> { target ->
             view.time = view.time.transform((window.center - target) / window.width, 1f)
         }
@@ -168,13 +175,17 @@ internal fun ScopeDetail(screen: Screen, busy: Boolean, issue: String?, exit: ()
     }
     InstrumentTheme(dark = true) {
         Column(Modifier.fillMaxSize().background(plotBackground)) {
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+            BoxWithConstraints(Modifier.fillMaxWidth().background(scopePanelBackground)
+                .then(controlModifier).padding(horizontal = scopeBarInset)) {
                 val font = LocalDensity.current.fontScale
-                val inline = maxWidth.value >= 290 + 230 * font
-                val showReset = maxWidth.value >= 286 + 78 * font
-                val compactMeasure = maxWidth.value < 250 + 58 * font || font > 1.5f
+                val autoWidth = (20 + 40 * font).coerceAtLeast(48f).dp
+                val available = (maxWidth - autoWidth - 4.dp).value
+                val inline = available >= 290 + 230 * font
+                val showReset = available >= 286 + 78 * font
+                val compactMeasure = available < 250 + 58 * font || font > 1.5f
                 Column {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    val toolbar = if (available < 256) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+                    Row(Modifier.fillMaxWidth().then(toolbar).padding(vertical = 3.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         val accentColor = accent
@@ -185,8 +196,7 @@ internal fun ScopeDetail(screen: Screen, busy: Boolean, issue: String?, exit: ()
                         ScopeButton(if (locked) "解锁操作" else "锁定操作",
                             { canvas, tint -> lockIcon(canvas, if (locked) accentColor else tint, locked) }, {
                                 locked = !locked
-                                left.expanded = false
-                                right.expanded = false
+                                wheel.expanded = false
                                 notice = if (locked) "操作已锁定" else "操作已解锁"
                             })
                         ScopeButton("保存截图", ::cameraIcon, ::save, enabled = !saving)
@@ -207,6 +217,18 @@ internal fun ScopeDetail(screen: Screen, busy: Boolean, issue: String?, exit: ()
                             }
                             if (!compactMeasure) Text(label, color = color, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
+                        val canAuto = !busy && !locked && span == null && adjustments?.queued != true
+                        Box(Modifier.width(autoWidth).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                            .background(accentColor.copy(alpha = .10f))
+                            .semantics { contentDescription = "AUTO 自动设置示波器" }
+                            .clickable(enabled = canAuto, role = Role.Button) {
+                                wheel.expanded = false
+                                view.reset()
+                                send(scopeAutoSet)
+                            }, contentAlignment = Alignment.Center) {
+                            Text("AUTO", color = if (canAuto) accentColor else muted, fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
                         ScopeButton(if (screen.running) "暂停采集" else "运行采集",
                             if (screen.running) ::pauseIcon else ::playIcon,
                             { send(Setting(":RUNNing", if (screen.running) "STOP" else "RUN")) },
@@ -218,60 +240,90 @@ internal fun ScopeDetail(screen: Screen, busy: Boolean, issue: String?, exit: ()
                 }
             }
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).background(plotBackground)) {
-                ScopePlot(screen, view, adjustments, resetLabel, reset, locked)
+                ScopePlot(screen, view, adjustments, resetLabel, reset, locked || busy)
                 if (channel == null) Text("双击下方 CH1 或 CH2 开启通道", Modifier.align(Alignment.Center),
                     color = Color.White, fontSize = 15.sp)
-                if (!locked && channel != null && view.time.zoom > 1f && span == null)
-                    ScopeOverview(frame, view, Modifier.align(Alignment.BottomEnd).padding(bottom = 28.dp))
-                ScopeSideControls(frame, view, busy, adjustments, left, right, locked, send)
-                if (window != null) TimeHandle(window, move)
-                ScopeMarkers(frame, view, adjustments, locked, left, right, send)
-                val message = issue ?: notice
-                if (message != null) Surface(Modifier.align(Alignment.TopCenter).padding(6.dp),
-                    color = MaterialTheme.colors.surface, shape = RoundedCornerShape(10.dp), elevation = 3.dp) {
-                    Text(message, Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        .semantics { liveRegion = LiveRegionMode.Polite }, color = ink, fontSize = 14.sp)
+                Box(controlModifier) {
+                    ScopeSideControls(frame, view, busy, adjustments, wheel, locked, send)
                 }
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val wide = maxWidth.value >= 800 * LocalDensity.current.fontScale
-                Column {
-                    if (!wide) ScopeStatus(frame, level, Modifier.fillMaxWidth(), window, move)
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        ScopeScales(Modifier.weight(1f), frame, view, locked, busy, left, right, send)
-                        if (wide) ScopeStatus(frame, level, Modifier.weight(1.18f), window, move)
-                        ScopeDetails(frame, window)
+                if (window != null) TimeHandle(window, move)
+                Box(controlModifier) {
+                    ScopeMarkers(frame, view, adjustments, locked || busy, wheel, send)
+                }
+                notice?.let { message ->
+                    Surface(Modifier.align(Alignment.TopCenter).padding(6.dp),
+                        color = MaterialTheme.colors.surface, shape = RoundedCornerShape(10.dp), elevation = 3.dp) {
+                        Text(message, Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite }, color = ink, fontSize = 14.sp)
                     }
                 }
+            }
+            Row(Modifier.fillMaxWidth().background(scopePanelBackground)
+                .then(controlModifier).padding(horizontal = scopeBarInset),
+                verticalAlignment = Alignment.CenterVertically) {
+                BoxWithConstraints(Modifier.weight(1f)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth),
+                        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        ScopeScales(frame, view, locked, busy, wheel, send)
+                        ScopeTriggerReading(frame, if (span == null) adjustments?.triggerLevel(frame) else null)
+                    }
+                }
+                ScopeDetails(frame, window)
             }
         }
     }
 }
 
 @Composable
+private fun ScopeDetails(frame: Screen, window: TriggerWindow?) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp)) {
+            Text("详情 ▾", color = cursorTint, style = scopeReadingStyle, fontSize = 13.sp, maxLines = 1)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false },
+            modifier = Modifier.width(268.dp)) {
+            @Composable fun reading(label: String, value: String) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(label, color = muted, fontSize = 14.sp)
+                    Text(value, Modifier.weight(1f), color = ink, style = scopeReadingStyle, fontSize = 14.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                }
+            }
+            reading("采样率", frame.rate)
+            reading("存储深度", frame.depth.ifBlank { "—" })
+            reading("中心偏移", scopeValue(window?.let { it.center * it.secondsPerCode }, "s"))
+            reading("时间区间", window?.interval ?: "—")
+        }
+    }
+}
+
+@Composable
 private fun ScopeReadings(frame: Screen, channel: Trace?, span: ScopeMeasure?, usb: Boolean) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp),
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp),
         verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        @Composable fun Reading(modifier: Modifier, label: String, value: String) {
-            Column(modifier, verticalArrangement = Arrangement.Center) {
+        @Composable fun Reading(label: String, value: String) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                 Text(label, color = muted, fontSize = 12.sp, maxLines = 2)
                 BoxWithConstraints {
                     val narrow = maxWidth.value < 100 * LocalDensity.current.fontScale
                     Text(if (narrow) value.replaceFirst(" ", "\n") else value,
                         color = ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                        style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 2)
+                        style = scopeReadingStyle, maxLines = 2)
                 }
             }
         }
         if (span != null) {
-            Reading(Modifier.weight(1f), "定格 · Δt", scopeValue(span.duration(), "s"))
-            Reading(Modifier.weight(1.3f), "${channel?.name.orEmpty()} 区间峰峰值",
+            Reading("定格 · Δt", scopeValue(span.duration(), "s"))
+            Reading("${channel?.name.orEmpty()} 区间峰峰值",
                 scopeValue(channel?.let(span::peakToPeak), channel?.unit ?: "V"))
         } else {
-            Reading(Modifier.weight(1f), "${channel?.name.orEmpty()} 频率",
+            Reading("${channel?.name.orEmpty()} 频率",
                 scopeValue(channel?.frequency?.takeIf { it.isFinite() && it > 0 }, "Hz"))
             val state = "采样率"
-            Reading(Modifier.weight(1.3f), (if (usb) "USB · " else "模拟 · ") + state, frame.rate)
+            Reading((if (usb) "USB · " else "模拟 · ") + state, frame.rate)
         }
     }
 }
@@ -380,59 +432,36 @@ private fun ScopePlot(live: Screen, view: ScopeInspection, adjustments: ScopeAdj
 }
 
 @Composable
-private fun ScopeOverview(frame: Screen, view: ScopeInspection, modifier: Modifier) {
-    Canvas(modifier.padding(6.dp).size(134.dp, 48.dp).clip(RoundedCornerShape(8.dp))
-        .background(plotBackground.copy(alpha = .94f)).border(1.dp, cursorTint.copy(alpha = .5f), RoundedCornerShape(8.dp))
-        .semantics { contentDescription = "波形概览，点击或拖动定位" }
-        .pointerInput(view) {
-            detectTapGestures { point ->
-                view.time = view.time.locate((.5f - point.x / size.width) * view.time.zoom)
-            }
-        }.pointerInput(view) {
-            detectHorizontalDragGestures { event, distance ->
-                event.consume()
-                view.time = view.time.locate(view.time.shift - distance * view.time.zoom / size.width)
-            }
-        }.padding(vertical = 5.dp)) {
-        drawTraces(frame, width = 1.dp.toPx())
-        val axis = view.time
-        val left = (.5f - (.5f + axis.shift) / axis.zoom).coerceIn(0f, 1f)
-        val right = (.5f + (.5f - axis.shift) / axis.zoom).coerceIn(left, 1f)
-        val start = Offset(size.width * left, 0f)
-        val area = Size(size.width * (right - left), size.height)
-        drawRect(cursorTint.copy(alpha = .18f), start, area)
-        drawRect(cursorTint, start, area, style = Stroke(1.5.dp.toPx()))
-    }
-}
-
-@Composable
 private fun ScopeSideControls(frame: Screen, view: ScopeInspection, busy: Boolean,
-                              adjustments: ScopeAdjustments?, left: WheelVisibility, right: WheelVisibility,
+                              adjustments: ScopeAdjustments?, wheel: WheelVisibility,
                               locked: Boolean, send: (Setting) -> Unit) {
-    val index = view.channel(frame)
-    val channel = frame.channels.getOrNull(index)
+    val target = wheel.axis
+    val index = target.channel
+    val channel = index?.let { frame.channels.getOrNull(it) }
+    if (index != null && (channel == null || channel.data.isEmpty())) {
+        LaunchedEffect(target) { wheel.expanded = false }
+        return
+    }
     val live = view.measure == null
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
-        val font = minOf(density.fontScale, maxWidth.value / 320f, (maxHeight.value - 30) / 90f).coerceAtLeast(1f)
-        val lift = if (maxHeight < 165.dp) (-12).dp else 0.dp
-        val width = (96 * font).dp
+        val font = minOf(density.fontScale, maxWidth.value / 320f, (maxHeight.value - 20) / 80f).coerceAtLeast(1f)
         CompositionLocalProvider(LocalDensity provides Density(density.density, font)) {
-            WheelSlide(Modifier.align(Alignment.CenterStart).offset(x = 42.dp, y = lift), left, true, locked,
-                adjustments?.changingScale(ScopeDeviceAxis.TIME, frame) == true && live) {
-                ScaleControl(Modifier.width(width), left, "时基", frame.timebase, "s", timebases,
-                    view.time, ScopeDeviceAxis.TIME, frame, adjustments, live, !busy && !locked, { view.time = it }) {
-                    send(Setting(":HORizontal:SCALe", it))
-                }
-            }
-            val target = channelAxis(index)
-            if (channel != null && target != null) {
-                WheelSlide(Modifier.align(Alignment.CenterEnd).offset(x = (-42).dp, y = lift), right, false, locked,
-                    adjustments?.changingScale(target, frame) == true && live) {
-                    ScaleControl(Modifier.width(width), right, "${channel.name} 档位",
-                        channel.scale, channel.unit, remember(channel.scale, channel.probe) { channel.scaleChoices() },
+            WheelSlide(Modifier.align(Alignment.CenterStart).offset(x = 42.dp), wheel, locked,
+                adjustments?.changingScale(target, frame) == true && live) {
+                val panel = Modifier.width((96 * font).dp + 12.dp)
+                    .background(scopePanelBackground, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                if (channel == null || index == null) {
+                    ScaleControl(panel, wheel, "时基", frame.timebase, "s", timebases,
+                        view.time, target, frame, adjustments, live, !busy && !locked, { view.time = it }) {
+                        send(Setting(target.scalePath, it))
+                    }
+                } else {
+                    ScaleControl(panel, wheel, "${channel.name} 档位", channel.scale, channel.unit,
+                        remember(channel.scale, channel.probe) { channel.scaleChoices() },
                         view.vertical[index], target, frame, adjustments, live, !busy && !locked, { view.vertical[index] = it }) {
-                        send(Setting(":${channel.name}:SCALe", it))
+                        send(Setting(target.scalePath, it))
                     }
                 }
             }

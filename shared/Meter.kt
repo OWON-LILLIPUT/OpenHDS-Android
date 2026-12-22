@@ -4,6 +4,9 @@ import java.io.Closeable
 
 interface Wire : Closeable {
     fun exchange(command: String): String
+
+    fun wavePacket(name: String): ByteArray =
+        java.util.Base64.getDecoder().decode(exchange(":DATa:WAVe:SCReen:$name?"))
 }
 
 enum class Function(val title: String, val argument: String) {

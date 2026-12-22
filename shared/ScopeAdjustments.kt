@@ -73,6 +73,18 @@ internal sealed interface ScopeAdjustment {
     data class Move(override val axis: ScopeDeviceAxis, val codes: Int, val center: Boolean = false) : ScopeAdjustment {
         fun target(position: Int) = (if (center) 0 else position) + codes
 
+        // The scope may clamp the offset or reject a move beyond its travel.
+        fun horizontalLimit(before: Screen, after: Screen): Boolean {
+            if (axis != ScopeDeviceAxis.TIME || before.timebase != after.timebase ||
+                before.depth != after.depth || before.rate != after.rate ||
+                after.runStatus.equals("SCAN", true)) return false
+            val start = before.horizontalOffset ?: return false
+            val actual = after.horizontalOffset ?: return false
+            val requested = target(start)
+            return if (requested > start) actual >= start && actual < requested
+                else actual <= start && actual > requested
+        }
+
         override fun setting(frame: Screen): Setting? {
             val position = axis.position(frame) ?: return null
             val target = target(position)
