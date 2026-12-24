@@ -140,13 +140,8 @@ private fun Screen.triggerReading(trigger: Double?): String {
     val value = trigger ?: measured ?: return raw
     val unit = raw.lastOrNull()?.takeIf { it == 'V' || it == 'A' }?.toString()
         ?: channels.firstOrNull { it.name == source }?.unit ?: "V"
-    if (value == 0.0) return "0.00p$unit"
-    // Keep the instrument's decimal precision when it supplies a formatted reading.
-    if (value == measured && '.' in raw && raw.endsWith(unit)) return raw
-    val formatted = scopeValue(value, unit)
-    val digits = formatted.substringBefore(' ')
-    val suffix = formatted.substringAfter(' ')
-    return if ('.' in digits) "$digits$suffix" else "$digits.00$suffix"
+    if (unit == "V") return triggerDisplay(value).run { digits + this.unit }
+    return scopeValue(value, unit).replace(" ", "")
 }
 
 @Composable
@@ -184,7 +179,7 @@ internal fun ScopeTriggerReading(frame: Screen, trigger: Double?) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ScopeScales(frame: Screen, view: ScopeInspection, locked: Boolean,
-                        busy: Boolean, wheel: WheelVisibility, send: (Setting) -> Unit) {
+                        busy: Boolean, wheel: WheelVisibility, targets: Map<String, String>, send: (Setting) -> Unit) {
     val style = scopeReadingStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
@@ -193,11 +188,9 @@ internal fun ScopeScales(frame: Screen, view: ScopeInspection, locked: Boolean,
         maxOf(48.dp, measurer.measure(sample, style, softWrap = false).size.width.toDp() + 10.dp)
     }
     // Zoomed divisions can have four significant digits and a decimal point.
-    val timeLabel = "M  " + view.time.division(frame.timebase, "s")
     val scaleLabels = frame.channels.mapIndexed { index, channel ->
         if (channel.data.isEmpty()) null else view.vertical[index].division(channel.scale, channel.unit)
     }
-    val timeWidth = maxOf(slot("M  888.8 ms/格"), slot(timeLabel))
     val channelWidth = slot("CH1  GND")
     val scaleWidth = scaleLabels.fold(slot("888.8 mV/格")) { width, label ->
         if (label == null) width else maxOf(width, slot(label))
@@ -206,7 +199,7 @@ internal fun ScopeScales(frame: Screen, view: ScopeInspection, locked: Boolean,
     val selectedChannel = view.channel(frame)
     val indicator = if (selectedChannel < 0) Modifier else {
         val centerX by animateDpAsState(
-            timeWidth + gap + channelWidth / 2 + (channelWidth + scaleWidth + gap) * selectedChannel,
+            channelWidth / 2 + (channelWidth + scaleWidth + gap) * selectedChannel,
             tween(220), label = "通道指示位置")
         val color by animateColorAsState(traceColors[selectedChannel], tween(220), label = "通道指示颜色")
         val labelHeight = measurer.measure("CH1  DC", style).size.height
@@ -219,18 +212,15 @@ internal fun ScopeScales(frame: Screen, view: ScopeInspection, locked: Boolean,
     }
     Row(indicator, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
         @Composable fun value(text: String, tint: Color, action: String, width: Dp, click: () -> Unit) {
-            Box(Modifier.width(width).heightIn(min = 48.dp).clickable(enabled = !locked,
-                role = Role.Button, onClickLabel = action, onClick = click).padding(horizontal = 3.dp, vertical = 5.dp),
+            Box(Modifier.width(width).heightIn(min = 48.dp).scopeAction(!locked, action, click)
+                .padding(horizontal = 3.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center) {
                 Text(text, color = tint, style = style, softWrap = false, maxLines = 1)
             }
         }
-        value(timeLabel, Color.White,
-            if (wheel.expanded && wheel.axis == ScopeDeviceAxis.TIME) "收起时基" else "展开时基",
-            timeWidth) { wheel.toggle(ScopeDeviceAxis.TIME) }
         frame.channels.forEachIndexed { i, ch ->
             val scaleLabel = scaleLabels[i]
-            val on = scaleLabel != null
+            val on = targets.channelTarget(ch)
             val active = selectedChannel == i
             val tint = if (on) traceColors[i] else Color(0xff9299a6)
             val canToggle = !locked && !busy && view.measure == null
@@ -258,10 +248,11 @@ internal fun ScopeScales(frame: Screen, view: ScopeInspection, locked: Boolean,
                                 if (wheel.axis.channel != null) wheel.expanded = false
                             }
                         }), contentAlignment = Alignment.Center) {
-                    Text("${ch.name}  " + if (on) ch.coupling else "关闭",
+                    val coupling = targets[":${ch.name}:COUPling"] ?: ch.coupling
+                    Text("${ch.name}  " + if (on) coupling else "关闭",
                         color = tint, style = style, maxLines = 1)
                 }
-                if (scaleLabel == null) Spacer(Modifier.width(scaleWidth))
+                if (!on || scaleLabel == null) Spacer(Modifier.width(scaleWidth))
                 else value(scaleLabel, tint, "切换${ch.name}档位滚轮", scaleWidth) {
                     view.selected = i
                     channelAxis(i)?.let { wheel.toggle(it) }
@@ -313,7 +304,8 @@ internal fun ScopeMarkers(frame: Screen, view: ScopeInspection, device: ScopeAdj
                 var dragging by remember(index, trigger) { mutableStateOf(false) }
                 val position = if (live && device != null) device.projectedPosition(frame, axis)
                     else ((.5f - origin / height) * axis.visibleCodes).roundToInt()
-                val value = scopeValue(if (trigger) level else position * scale / codesPerDivision, trace.unit)
+                val value = if (trigger && trace.unit == "V") triggerDisplay(level).run { "$digits $unit" }
+                    else scopeValue(if (trigger) level else position * scale / codesPerDivision, trace.unit)
                 if (dragging) {
                     Canvas(Modifier.fillMaxSize()) {
                         drawLine(tint.copy(alpha = .75f), Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
@@ -342,7 +334,7 @@ internal fun ScopeMarkers(frame: Screen, view: ScopeInspection, device: ScopeAdj
                                     wheel.expanded = false
                                     if (trigger) {
                                         val codes = ((currentOrigin - target) / pixels).roundToInt()
-                                        val volts = codes * scale / codesPerDivision
+                                        val volts = adjustedTrigger(0.0, triggerStep(scale), codes)
                                         if (device == null) {
                                             transmit(Setting(":TRIGger:EDGe:LEVel", number(volts) + "V"))
                                         } else if (device.triggerLevel(latest) != volts) {

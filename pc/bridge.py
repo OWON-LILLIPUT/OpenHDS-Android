@@ -1,6 +1,7 @@
 """One USB owner for the desktop acceptance window."""
 import sys
 import base64
+from usb.core import USBTimeoutError
 
 from scope_usb import Scope
 
@@ -18,6 +19,12 @@ def serve():
             reply = data.splitlines()[0].decode("ascii")
         elif command.startswith(":DATa:WAVe:SCReen:"):
             reply = base64.b64encode(scope.framed(command)).decode("ascii")
+        elif command.startswith(":MEASurement:") and command.endswith("?"):
+            try:
+                reply = scope.query(command).decode("ascii").strip()
+            except USBTimeoutError:
+                # Keep the USB owner alive if optional measurement queries are unavailable.
+                reply = ""
         elif command.endswith("?"):
             reply = scope.query(command).decode("ascii").strip()
         elif command == ":AUToseton 1" or command.startswith((":DMM:", ":MODe ", ":CH1:", ":CH2:", ":HORizontal:",

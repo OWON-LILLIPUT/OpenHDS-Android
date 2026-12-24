@@ -34,6 +34,7 @@ private sealed interface Content {
     data class Loading(val page: Page) : Content
     data class MeterData(val sample: MeterSample, val tick: Int) : Content
     class Waveform(initial: Screen) : Content {
+        val settings = ScopeSettingQueue()
         var screen by mutableStateOf(initial)
             private set
         var controls by mutableStateOf(initial)
@@ -42,6 +43,7 @@ private sealed interface Content {
         fun update(frame: Screen) {
             if (controls.running != frame.running || !controls.sameSetup(frame)) controls = frame
             screen = frame
+            settings.confirmFrame()
         }
     }
     data class Signal(val generator: Generator) : Content
@@ -62,10 +64,12 @@ fun MeterPanel(
     var scopeRefreshing by remember { mutableStateOf(false) }
     var recoveringScope by remember { mutableStateOf(false) }
     val adjustments = remember { ScopeAdjustments() }
+    val measurements = remember { ScopeMeasurements(initiallyCollapsed = true) }
+    val scopeSection = remember { mutableStateOf(ScopeSection.CAPTURE) }
     var page by remember { mutableStateOf(Page.DMM) }
     var content by remember { mutableStateOf<Content>(Content.Loading(page)) }
     var requested by remember { mutableStateOf<Page?>(null) }
-    var setting by remember { mutableStateOf<Setting?>(null) }
+    var generatorSetting by remember { mutableStateOf<Setting?>(null) }
     var connected by remember { mutableStateOf(false) }
     var attempt by remember { mutableStateOf(0) }
     var pending by remember { mutableStateOf<Pair<Reading, Action>?>(null) }
@@ -87,13 +91,18 @@ fun MeterPanel(
     }
     var issue by remember { mutableStateOf<String?>(null) }
     val accessibility = LocalAccessibilityManager.current
-    LaunchedEffect(issue, accessibility) {
+    LaunchedEffect(issue, accessibility, failed) {
+        // Keep the connection guidance and both recovery actions in place.
+        if (failed && returnToPreview != null) return@LaunchedEffect
         val shown = issue ?: return@LaunchedEffect
         delay(accessibility?.calculateRecommendedTimeoutMillis(2200L, containsText = true) ?: 2200L)
         if (issue == shown) issue = null
     }
     fun select(target: Page) {
+        (content as? Content.Waveform)?.settings?.clear()
         expanded = false
+        measurements.open = false
+        measurements.clearReadings()
         scopeRefreshing = false
         adjustments.clear()
         setCapture(capture != null)
@@ -110,8 +119,22 @@ fun MeterPanel(
         scopeRefreshing = false
     }
 
+    fun sendScope(waveform: Content.Waveform, action: Setting) {
+        if (content !== waveform) return
+        // A queued drag belongs to the previous trigger source and range.
+        if (action.path == triggerLevelPath || action.path == ":TRIGger:SOURce" ||
+            action.path == scopeAutoSet.path || action.path.startsWith(":CH")) {
+            adjustments.discardPendingTrigger()
+        }
+        issue = null
+        waveform.settings.enqueue(action)
+        if (action.path == ScopeDeviceAxis.TIME.scalePath) measurements.clearReplies()
+        else measurements.clearReadings()
+    }
+
     LaunchedEffect(attempt) {
         failed = false
+        measurements.reconnect()
         var opened: Wire? = null
         try {
             val wire = withContext(Dispatchers.IO) { connect().also { opened = it } }
@@ -138,6 +161,7 @@ fun MeterPanel(
                 }
                 // Preserve the current display, but discard gestures based on the old ranges.
                 recoveringScope = true
+                measurements.clearReadings()
                 slowHeader = null
                 scopeRefreshing = true
                 adjustments.clear()
@@ -161,7 +185,7 @@ fun MeterPanel(
 
             while (isActive) {
                 val target = requested
-                if (target != null && setting == null && pending == null) {
+                if (target != null && generatorSetting == null && pending == null) {
                     val actual = withContext(Dispatchers.IO) { wire.switchPage(target) }
                     if (requested != target) continue
                     requested = null
@@ -171,30 +195,34 @@ fun MeterPanel(
                     }
                 }
                 val selected = page
-                val change = setting
+                val settings = (content as? Content.Waveform)?.settings
+                val change = settings?.next ?: generatorSetting
                 if (target != null || change != null || selected != Page.OSC) slowHeader = null
                 val request = pending
                 if (change != null) {
                     val problem = withContext(Dispatchers.IO) { wire.applySetting(change) }
+                    if (settings == null) generatorSetting = null
+                    if (requested != null) continue
+                    if (problem != null) issue = problem
                     if (change == scopeAutoSet && problem == null) {
                         settlingChannels.clear()
                         adjustments.clear()
                         delay(1500)
                         val frame = withContext(Dispatchers.IO) { wire.awaitScopeFrame() }
+                        settings?.complete(change, rejected = false)
                         if (frame != null && requested == null) {
                             publishScope(frame)
-                            setting = null
                             lastModeCheck = System.nanoTime()
                             onRead(frame.timebase)
                             continue
                         }
+                    } else {
+                        settings?.complete(change, rejected = problem != null)
                     }
-                    if (requested == null) issue = problem
-                    setting = null
-                    // Keep the controls locked until their new values are visible.
-                    if (selected == Page.OSC && requested == null) {
-                        scopeRefreshing = true
-                    }
+                    // Keep the USB owner serial, without waiting for a full waveform
+                    // between setting writes. Each write still gets its own readback.
+                    if (settings != null && requested == null) scopeRefreshing = true
+                    if (settings?.queued == true && problem == null) continue
                 }
                 if (request != null) {
                     val (before, action) = request
@@ -240,7 +268,18 @@ fun MeterPanel(
                             adjustment.axis == ScopeDeviceAxis.TIME && command != null
                         val (header, blocked) = poll(selected) {
                             val channel = if (command != null) adjustment?.axis?.takeIf { it.channel != null } else null
-                            val channelOff = channel != null && !wire.exchange("${channel.prefix}:DISPlay?").equals("ON", true)
+                            val channelOff = if (adjustment is ScopeAdjustment.Trigger && command != null) {
+                                val fresh = wire.scopeHeader()
+                                val index = requireNotNull(adjustment.axis.channel)
+                                val expected = requireNotNull(before).channels[index]
+                                val current = fresh.settings.channels[index]
+                                if (fresh.settings.source != adjustment.axis.name ||
+                                    current.scale != expected.scale || current.probe != expected.probe ||
+                                    current.offset != expected.offset) {
+                                    return@poll fresh to false
+                                }
+                                !fresh.enabled[index]
+                            } else channel != null && !wire.exchange("${channel.prefix}:DISPlay?").equals("ON", true)
                             if (command != null && !channelOff) {
                                 wire.writeSetting(command)
                             }
@@ -276,11 +315,14 @@ fun MeterPanel(
                                 adjustment.horizontalLimit(before, header.settings)) {
                                 issue = "水平移动已到极限"
                             } else if (!adjustment.matches(header.settings, command)) {
-                                issue = "仪器回读与目标不同，已显示当前值"
+                                issue = "已按仪器回读更新"
                             }
                         }
                         // A horizontal move needs its waveform read before the next offset command.
-                        val interrupted = { requested != null || setting != null || (!movedHorizontally && adjustments.queued) }
+                        // Let a verified trigger frame reach the screen even during a continuous drag.
+                        val triggerFrame = adjustment is ScopeAdjustment.Trigger && header.postTriggerMillis() < 1000
+                        val interrupted = { requested != null || settings?.queued == true ||
+                            (!movedHorizontally && adjustments.interruptsCapture(triggerFrame)) }
                         // Poll settings during a long acquisition so panel changes and
                         // gestures can interrupt the wait without requesting partial data.
                         val previous = slowHeader
@@ -304,7 +346,20 @@ fun MeterPanel(
                             poll(selected) { wire.scopeHeader() } ?: continue
                         } else header
                         val acquisition = captureHeader.postTriggerMillis()
-                        val frame = poll(selected) { wire.readWaveform(captureHeader, interrupted) }
+                        val requestedMetrics = if (adjustment == null) measurements.requests(captureHeader) else emptyList()
+                        val budget = when {
+                            acquisition >= 1000 -> requestedMetrics.size
+                            measurements.open -> 2
+                            else -> 1
+                        }
+                        var readings: Map<ScopePin, String>? = emptyMap()
+                        val frame = poll(selected) {
+                            wire.readWaveform(captureHeader, {
+                                if (requestedMetrics.isNotEmpty()) {
+                                    readings = wire.readScopeMetrics(requestedMetrics.take(budget), interrupted)
+                                }
+                            }, interrupted)
+                        }
                         if (frame == null) {
                             if (acquisition >= 1000 && !interrupted() && ++missedCaptures >= 4) {
                                 // Shift phase only after back-to-back reads miss a completion.
@@ -314,7 +369,7 @@ fun MeterPanel(
                             continue
                         }
                         missedCaptures = 0
-                        if (requested != null || setting != null || adjustments.queued) continue
+                        if (requested != null || settings?.queued == true || adjustments.interruptsCapture(triggerFrame)) continue
                         // A real signal change can prevent a match. Bound the hold on the previous frame.
                         if (liveFrame != null && settlingChannels.isNotEmpty() &&
                             System.nanoTime() - lastVerticalWrite < 500_000_000L &&
@@ -324,6 +379,7 @@ fun MeterPanel(
                             continue
                         }
                         settlingChannels.clear()
+                        measurements.accept(frame, liveFrame, requestedMetrics, readings)
                         publishScope(frame)
                         if (frame.running && acquisition >= 1000 && frame.channels.any { it.data.size == 600 }) {
                             // Start the blocking read about half a second before the right edge.
@@ -344,7 +400,7 @@ fun MeterPanel(
                     }
                 }
                 onRead(summary)
-                if (selected != Page.OSC && setting == null && pending == null) delay(260)
+                if (selected != Page.OSC && generatorSetting == null && pending == null) delay(260)
             }
         } catch (cancel: CancellationException) {
             throw cancel
@@ -352,7 +408,7 @@ fun MeterPanel(
             select(page)
             connected = false
             requested = null
-            setting = null
+            generatorSetting = null
             pending = null
             onRead("USB 未连接")
             failed = true
@@ -363,59 +419,54 @@ fun MeterPanel(
     }
     InstrumentTheme {
         val waveform = (content as? Content.Waveform)?.takeIf { expanded }
+        val message = when {
+            recoveringScope -> "正在恢复波形同步…"
+            (content as? Content.Waveform)?.settings?.next == scopeAutoSet -> "AUTO 正在调整量程和触发…"
+            else -> issue
+        }
         Box(
             Modifier.fillMaxSize().background(MaterialTheme.colors.background)
                 .then(if (waveform == null) contentModifier else Modifier),
             contentAlignment = Alignment.TopCenter
         ) {
             if (waveform != null) {
-                scopeWindow { expanded = false }
-                ScopeDetail(waveform.screen, setting != null || scopeRefreshing, { expanded = false },
-                    adjustments, scopeControlModifier) {
-                    if (setting == null && !scopeRefreshing && content is Content.Waveform) {
-                        issue = null
-                        setting = it
-                    }
+                scopeWindow {
+                    if (measurements.open) measurements.open = false else expanded = false
                 }
-            } else Column(Modifier.widthIn(max = 1080.dp).fillMaxSize().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Header(page, connected) { tab ->
-                    if (tab != page) {
-                        select(tab)
-                        requested = tab
-                    }
-                }
-                if (failed) {
-                    issue?.let { Text(it, color = MaterialTheme.colors.error, fontSize = 14.sp) }
-                    Group {
-                        KeyValue("连接 HDS272S") {
-                            TextButton(onClick = { issue = null; attempt++ }) { Text("重新连接") }
-                        }
-                        if (returnToPreview != null) TextButton(onClick = returnToPreview) { Text("返回模拟波形") }
-                    }
+                ScopeDetail(waveform.screen, waveform.settings.queued || scopeRefreshing, { expanded = false },
+                    adjustments, scopeControlModifier, measurements, waveform.settings.targets) { sendScope(waveform, it) }
+                if (message != null) OperationToast(message, Modifier.align(Alignment.BottomCenter))
+            } else InstrumentFrame(page, connected, select = { tab ->
+                select(tab)
+                requested = tab
+            }, notice = if (failed) null else message) {
+                if (failed) Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    ConnectionPanel(issue, { issue = null; attempt++ }, returnToPreview)
                 } else AnimatedContent(
                     targetState = content,
-                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     contentKey = { if (it is Content.Loading) it.page else it::class },
                     transitionSpec = {
                         (fadeIn(tween(220)) togetherWith fadeOut(tween(150))).using(null)
                     },
                     label = "Instrument fade"
                 ) { visible ->
-                    fun sendSetting(action: Setting) {
-                        if (visible::class != content::class) return
-                        if (setting == null && !scopeRefreshing) {
-                            issue = null
-                            setting = action
-                        } else issue = "上一项设置正在生效，请稍后再试"
-                    }
                     when (visible) {
                         is Content.Loading -> InstrumentSkeleton(visible.page)
-                        is Content.Waveform -> ScopeView(visible.controls, ::sendSetting,
-                            waiting = setting != null || scopeRefreshing, liveFrame = { visible.screen }) {
+                        is Content.Waveform -> ScopeView(visible.controls, { sendScope(visible, it) },
+                            targets = visible.settings.targets, measurements = measurements, section = scopeSection,
+                            liveFrame = { visible.screen }, adjustments = adjustments) {
                             expanded = content is Content.Waveform
                         }
-                        is Content.Signal -> GeneratorView(visible.generator, ::sendSetting)
+                        is Content.Signal -> GeneratorView(visible.generator) {
+                            if (content is Content.Signal) {
+                                if (generatorSetting == null) {
+                                    issue = null
+                                    generatorSetting = it
+                                } else issue = "上一项设置正在生效，请稍后再试"
+                            }
+                        }
                         is Content.MeterData -> MeterView(visible.sample, visible.tick, pending != null,
                             rawMode, { rawMode = it }, capture != null, result, ::setCapture) { action ->
                             if (content is Content.MeterData && pending == null) {
@@ -426,12 +477,22 @@ fun MeterPanel(
                     }
                 }
             }
-            val message = when {
-                recoveringScope -> "正在恢复波形同步…"
-                setting == scopeAutoSet -> "AUTO 正在调整量程和触发…"
-                else -> issue
-            }
-            if (!failed) message?.let { OperationToast(it, Modifier.align(Alignment.BottomCenter)) }
+        }
+    }
+}
+
+@Composable
+internal fun ConnectionPanel(issue: String?, retry: () -> Unit, preview: (() -> Unit)?) {
+    Group {
+        Column(Modifier.fillMaxWidth().padding(vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("连接 HDS272S", fontWeight = FontWeight.Bold, fontSize = 21.sp)
+            Text(issue ?: "请检查 USB 连接", color = muted, fontSize = 15.sp,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            Button(onClick = retry, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                elevation = null) { Text("重新连接") }
+            if (preview != null) OutlinedButton(onClick = preview,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("进入示波器模拟") }
         }
     }
 }
@@ -456,7 +517,7 @@ fun MeterView(sample: MeterSample, tick: Int, busy: Boolean, rawMode: Boolean,
     val ranges = actions.filter { it.targetRange != null }
     var menuOpen by remember(fn, state.hold, busy) { mutableStateOf(false) }
     InstrumentLayout(display = {
-        Group {
+        InstrumentDisplay {
             BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
                 val menuWidth = maxWidth
                 val functionMenu = @Composable {
@@ -583,17 +644,17 @@ private fun CapturePanel(enabled: Boolean, result: CaptureResult?, setCapture: (
 
 @Composable
 private fun MeterTools(actions: List<Action>, state: Reading, busy: Boolean, send: (Action) -> Unit) {
-    Surface(shape = panelShape, color = MaterialTheme.colors.surface) {
+    Surface(shape = panelShape, color = MaterialTheme.colors.surface, border = BorderStroke(1.dp, panelLine)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val scale = LocalDensity.current.fontScale
             val perRow = when {
-                maxWidth.value >= 260 * scale -> 4
-                maxWidth.value >= 130 * scale -> 2
+                maxWidth.value >= 280 * scale + 24 -> 4
+                maxWidth.value >= 130 * scale + 16 -> 2
                 else -> 1
             }
-            Column {
+            Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (row in MeterTool.entries.chunked(perRow)) {
-                    Row(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         for (tool in row) {
                             val action = actions.find { it.targetRange == null && tool.matches(it.command) }
                             val label = when (action?.title) {
@@ -607,7 +668,8 @@ private fun MeterTools(actions: List<Action>, state: Reading, busy: Boolean, sen
                             }
                             val enabled = action != null && !busy
                             val color = if (enabled) accent else muted.copy(alpha = .65f)
-                            Column(Modifier.weight(1f).clickable(enabled = enabled, role = Role.Button,
+                            Column(Modifier.weight(1f).background(color.copy(alpha = if (enabled) .065f else .02f),
+                                MaterialTheme.shapes.small).clickable(enabled = enabled, role = Role.Button,
                                 onClickLabel = action?.title) { action?.let(send) }
                                 .height(maxOf(76f, 50f + 22f * scale).dp).padding(vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,

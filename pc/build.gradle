@@ -4,6 +4,7 @@ plugins {
 }
 sourceSets.main.kotlin.srcDir '../shared'
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
     implementation 'org.json:json:20240303'
     implementation compose.desktop.currentOs
     implementation compose.material

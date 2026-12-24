@@ -13,7 +13,7 @@ android {
         versionName '0.2'
     }
     sourceSets.main.java.srcDir '../shared'
-    buildFeatures { compose true }
+    buildFeatures { compose true; buildConfig true }
     composeOptions { kotlinCompilerExtensionVersion '1.5.14' }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

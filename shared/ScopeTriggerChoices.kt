@@ -4,29 +4,27 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -36,11 +34,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ScopeSegmentedChoice(
     label: String, selected: String, options: List<String>,
@@ -48,96 +44,52 @@ internal fun ScopeSegmentedChoice(
 ) {
     val selectedIndex = options.indexOfFirst { it.equals(selected, ignoreCase = true) }
     val title = if (selectedIndex >= 0 || selected.isBlank()) label else "$label · $selected"
-    val titleStyle = MaterialTheme.typography.body1
     val optionStyle = MaterialTheme.typography.button.copy(fontSize = 14.sp)
-    val density = LocalDensity.current
-    val measurer = rememberTextMeasurer()
-    val titleWidth = with(density) { measurer.measure(title, titleStyle).size.width.toDp() }
-    val segmentWidth = with(density) {
-        maxOf(66.dp.roundToPx(), options.maxOf { measurer.measure(it, optionStyle).size.width } + 24.dp.roundToPx())
-    }
-    val rowWidth = with(density) { (segmentWidth * options.size).toDp() }
-    val layoutDirection = LocalLayoutDirection.current
-
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val focusRequesters = remember(options) { List(options.size) { FocusRequester() } }
     var keyboardIndex by remember(options) { mutableStateOf<Int?>(null) }
 
-    BoxWithConstraints(Modifier.fillMaxWidth().focusGroup()) {
+    ScopeChoiceRow(title) {
         val focusIndex = keyboardIndex ?: selectedIndex.coerceAtLeast(0)
-        val availableWidth = (maxWidth - scopeControlInset).coerceAtLeast(0.dp)
-        val gap = 8.dp
-        val stacked = rowWidth > availableWidth
-        val inline = titleWidth + gap + rowWidth <= availableWidth
-        val trackWidth = if (stacked) availableWidth else rowWidth
-        val itemWidth = if (stacked) trackWidth else with(density) { segmentWidth.toDp() }
-        val nextKey = when {
-            stacked -> Key.DirectionDown
-            layoutDirection == LayoutDirection.Ltr -> Key.DirectionRight
-            else -> Key.DirectionLeft
-        }
-        val previousKey = when {
-            stacked -> Key.DirectionUp
-            layoutDirection == LayoutDirection.Ltr -> Key.DirectionLeft
-            else -> Key.DirectionRight
-        }
-
-        Layout(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), content = {
-            Text(title, color = ink, style = titleStyle)
-            Box(
-                Modifier.width(trackWidth).clip(segmentTrackShape).background(segmentTrackColor)
-                    .selectableGroup().semantics { contentDescription = groupLabel }
-                    .onPreviewKeyEvent { event ->
-                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        keyboardIndex = when (event.key) {
-                            nextKey -> (focusIndex + 1) % options.size
-                            previousKey -> (focusIndex + options.lastIndex) % options.size
-                            Key.MoveHome -> 0
-                            Key.MoveEnd -> options.lastIndex
-                            else -> return@onPreviewKeyEvent false
-                        }
-                        true
-                    }
-            ) {
-                if (selectedIndex >= 0) {
-                    val position by animateFloatAsState(selectedIndex.toFloat(),
-                        spring(dampingRatio = .86f, stiffness = 520f),
-                        visibilityThreshold = .001f, label = label)
-                    Box(Modifier.matchParentSize()) {
-                        val segment = if (stacked) Modifier.fillMaxWidth().fillMaxHeight(1f / options.size)
-                            else Modifier.width(itemWidth).fillMaxHeight()
-                        Box(segment.graphicsLayer {
-                            val offset = position.coerceIn(0f, options.lastIndex.toFloat())
-                            val direction = if (layoutDirection == LayoutDirection.Ltr) 1 else -1
-                            translationX = if (stacked) 0f else direction * size.width * offset
-                            translationY = if (stacked) size.height * offset else 0f
-                        }.padding(4.dp).shadow(1.dp, segmentSelectionShape).background(selectionFill))
-                    }
+        val nextKey = if (rtl) Key.DirectionLeft else Key.DirectionRight
+        val previousKey = if (rtl) Key.DirectionRight else Key.DirectionLeft
+        BoxWithConstraints(Modifier.fillMaxSize().focusGroup().selectableGroup()
+            .semantics { contentDescription = groupLabel }
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                keyboardIndex = when (event.key) {
+                    nextKey -> (focusIndex + 1) % options.size
+                    previousKey -> (focusIndex + options.lastIndex) % options.size
+                    Key.MoveHome -> 0
+                    Key.MoveEnd -> options.lastIndex
+                    else -> return@onPreviewKeyEvent false
                 }
-                LaunchedEffect(keyboardIndex) {
-                    keyboardIndex?.let { focusRequesters[it].requestFocus() }
-                }
-                FlowRow(maxItemsInEachRow = if (stacked) 1 else options.size) {
-                    options.forEachIndexed { index, option ->
-                        ScopeSegment(option, index == selectedIndex, optionStyle,
-                            Modifier.width(itemWidth).focusRequester(focusRequesters[index])
-                                .focusProperties { canFocus = index == focusIndex }) { select(option) }
-                    }
-                }
+                true
+            }) {
+            val measurer = rememberTextMeasurer()
+            val widest = remember(options, optionStyle, measurer) {
+                options.maxOf { measurer.measure(it, optionStyle, softWrap = false).size.width }
             }
-        }) { (labelContent, choiceContent), constraints ->
-            val loose = constraints.copy(minWidth = 0, minHeight = 0)
-            val track = choiceContent.measure(loose)
-            val trackEnd = constraints.maxWidth - scopeControlInset.roundToPx()
-            val labelSpace = if (inline) (trackEnd - track.width - gap.roundToPx()).coerceAtLeast(0)
-                else constraints.maxWidth
-            val header = labelContent.measure(loose.copy(maxWidth = labelSpace))
-            val labelGap = 6.dp.roundToPx()
-            val contentHeight = if (inline) maxOf(header.height, track.height) else header.height + labelGap + track.height
-            val height = constraints.constrainHeight(contentHeight)
-            layout(constraints.maxWidth, height) {
-                header.placeRelative(0, if (inline) (height - header.height) / 2 else 0)
-                track.placeRelative((trackEnd - track.width).coerceAtLeast(0),
-                    if (inline) (height - track.height) / 2 else header.height + labelGap)
+            val available = with(LocalDensity.current) { (maxWidth / options.size - 12.dp).toPx() }
+            val style = optionStyle.copy(fontSize = optionStyle.fontSize * (available / widest).coerceIn(.5f, 1f))
+            if (selectedIndex >= 0) {
+                val position by animateFloatAsState(selectedIndex.toFloat(),
+                    spring(dampingRatio = .9f, stiffness = 900f),
+                    visibilityThreshold = .001f, label = label)
+                Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(1f / options.size).graphicsLayer {
+                    val offset = position.coerceIn(0f, options.lastIndex.toFloat())
+                    translationX = (if (rtl) -1 else 1) * size.width * offset
+                }.padding(horizontal = 4.dp).scopeChoiceThumb())
+            }
+            LaunchedEffect(keyboardIndex) {
+                keyboardIndex?.let { focusRequesters[it].requestFocus() }
+            }
+            Row(Modifier.fillMaxSize()) {
+                options.forEachIndexed { index, option ->
+                    ScopeSegment(option, index == selectedIndex, style,
+                        Modifier.weight(1f).focusRequester(focusRequesters[index])
+                            .focusProperties { canFocus = index == focusIndex }) { select(option) }
+                }
             }
         }
     }
@@ -148,9 +100,10 @@ private fun ScopeSegment(label: String, selected: Boolean, style: TextStyle, mod
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
+    val hovered by interaction.collectIsHoveredAsState()
     val scale by animateFloatAsState(if (pressed) .96f else 1f, tween(90), label = "Press")
-    val textColor by animateColorAsState(if (selected) accent else muted, tween(150), label = label)
-    Box(modifier.heightIn(min = 48.dp).clip(segmentTrackShape)
+    val textColor by animateColorAsState(if (selected || hovered || pressed) accent else muted, tween(150), label = label)
+    Box(modifier.fillMaxHeight()
         .onPreviewKeyEvent { event ->
             if (event.key != Key.Spacebar || event.isAltPressed || event.isCtrlPressed || event.isMetaPressed) {
                 return@onPreviewKeyEvent false
@@ -158,11 +111,11 @@ private fun ScopeSegment(label: String, selected: Boolean, style: TextStyle, mod
             if (event.type == KeyEventType.KeyUp) select()
             true
         }
-        .selectable(selected = selected, interactionSource = interaction, indication = LocalIndication.current,
+        .selectable(selected = selected, interactionSource = interaction, indication = null,
             role = Role.RadioButton, onClick = select), contentAlignment = Alignment.Center) {
-        if (focused) Box(Modifier.matchParentSize().padding(2.dp).border(2.dp, accent, segmentSelectionShape))
-        Text(label, Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }, color = textColor,
-            style = style, textAlign = TextAlign.Center)
+        Box(Modifier.matchParentSize().padding(horizontal = 4.dp, vertical = 7.dp).clip(CircleShape)
+            .then(if (focused) Modifier.border(2.dp, accent, CircleShape) else Modifier))
+        Text(label, Modifier.graphicsLayer { scaleX = scale; scaleY = scale }, color = textColor,
+            style = style, maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
     }
 }

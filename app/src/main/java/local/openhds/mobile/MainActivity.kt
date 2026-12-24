@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -65,38 +66,54 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+        window.setBackgroundDrawableResource(android.R.color.black)
         registerReceiver(events, IntentFilter(ACCESS).apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }, RECEIVER_NOT_EXPORTED)
         setContent {
-            if (panelActive) key(revision) {
-                MeterPanel(contentModifier = Modifier.safeDrawingPadding(),
-                    scopeControlModifier = Modifier.windowInsetsPadding(
-                        WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
-                    scopeWindow = { exit ->
-                        BackHandler(onBack = exit)
-                        DisposableEffect(Unit) {
-                            val bars = WindowCompat.getInsetsController(window, window.decorView)
-                            val previousBehavior = bars.systemBarsBehavior
-                            val previousCutout = window.attributes.layoutInDisplayCutoutMode
-                            window.attributes = window.attributes.apply {
-                                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                            }
-                            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                            bars.hide(WindowInsetsCompat.Type.systemBars())
-                            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                            onDispose {
-                                bars.show(WindowInsetsCompat.Type.systemBars())
-                                bars.systemBarsBehavior = previousBehavior
-                                window.attributes = window.attributes.apply {
-                                    layoutInDisplayCutoutMode = previousCutout
-                                }
-                                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                            }
-                        }
-                    }, connect = ::connect)
+            var preview by androidx.compose.runtime.saveable.rememberSaveable {
+                mutableStateOf(BuildConfig.DEBUG && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+            }
+            if (panelActive) {
+                val content = Modifier.safeDrawingPadding()
+                val controls = Modifier.windowInsetsPadding(
+                    WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                if (BuildConfig.DEBUG && preview) {
+                    ScopePreview(contentModifier = content, controlModifier = controls,
+                        scopeWindow = { ScopeWindow(it) }) { preview = false }
+                } else key(revision) {
+                    MeterPanel(contentModifier = content, scopeControlModifier = controls,
+                        scopeWindow = { ScopeWindow(it) },
+                        returnToPreview = if (BuildConfig.DEBUG) ({ preview = true }) else null,
+                        connect = ::connect)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ScopeWindow(exit: () -> Unit) {
+        BackHandler(onBack = exit)
+        DisposableEffect(Unit) {
+            val bars = WindowCompat.getInsetsController(window, window.decorView)
+            val previousBehavior = bars.systemBarsBehavior
+            val previousCutout = window.attributes.layoutInDisplayCutoutMode
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            onDispose {
+                bars.show(WindowInsetsCompat.Type.systemBars())
+                bars.systemBarsBehavior = previousBehavior
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = previousCutout
+                }
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
         }
     }

@@ -49,6 +49,31 @@ private fun Modifier.menuShadow() = drawWithCache {
 }
 
 @Composable
+internal fun InstrumentMenuPane(modifier: Modifier, opacity: Float, content: @Composable ColumnScope.() -> Unit) {
+    val light = MaterialTheme.colors.isLight
+    val surface = MaterialTheme.colors.surface
+    val rim = Brush.linearGradient(listOf(
+        Color.White.copy(alpha = if (light) .98f else .55f),
+        ink.copy(alpha = .08f), Color.White.copy(alpha = .14f),
+        Color.White.copy(alpha = if (light) .92f else .35f)
+    ))
+    val frost = Brush.linearGradient(listOf(
+        Color.White.copy(alpha = if (light) .55f else .10f),
+        accent.copy(alpha = .045f), Color.Transparent,
+        accent.copy(alpha = .065f)
+    ))
+    Surface(modifier.menuShadow(),
+        shape = panelShape,
+        color = surface.copy(alpha = opacity),
+        border = BorderStroke(1.4.dp, rim)) {
+        Column(Modifier.background(frost).verticalScroll(rememberScrollState())
+            .selectableGroup().padding(8.dp)) {
+            content()
+        }
+    }
+}
+
+@Composable
 fun MeasurementMenu(current: Function, width: Dp, enabled: Boolean, open: Boolean,
                     setOpen: (Boolean) -> Unit, select: (Function) -> Unit) {
     val visible = remember { MutableTransitionState(false) }
@@ -67,44 +92,27 @@ fun MeasurementMenu(current: Function, width: Dp, enabled: Boolean, open: Boolea
                     enter = fadeIn(tween(130)) + scaleIn(tween(190), .82f, origin),
                     exit = fadeOut(tween(105)) + scaleOut(tween(125), .88f, origin)) {
                     val columns = if (width.value < 234 * LocalDensity.current.fontScale) 1 else 2
-                    val light = MaterialTheme.colors.isLight
-                    val surface = MaterialTheme.colors.surface
-                    val rim = Brush.linearGradient(listOf(
-                        Color.White.copy(alpha = if (light) .98f else .55f),
-                        ink.copy(alpha = .08f), Color.White.copy(alpha = .14f),
-                        Color.White.copy(alpha = if (light) .92f else .35f)
-                    ))
-                    val frost = Brush.linearGradient(listOf(
-                        Color.White.copy(alpha = if (light) .55f else .10f),
-                        accent.copy(alpha = .045f), Color.Transparent,
-                        accent.copy(alpha = .065f)
-                    ))
-                    Surface(Modifier.padding(12.dp).width(width.coerceAtMost(380.dp)).menuShadow(),
-                        shape = panelShape,
-                        color = surface.copy(alpha = if (columns == 1) .98f else .76f),
-                        border = BorderStroke(1.4.dp, rim)) {
-                        Column(Modifier.background(frost).verticalScroll(rememberScrollState())
-                            .selectableGroup().padding(8.dp)) {
-                            for ((index, row) in functions.chunked(columns).withIndex()) {
-                                if (index > 0) Divider(color = ink.copy(alpha = .07f), thickness = .5.dp)
-                                Row(Modifier.height(IntrinsicSize.Max)) {
-                                    for (item in row) {
-                                        if (item != row.first()) {
-                                            Box(Modifier.width(.5.dp).fillMaxHeight().background(ink.copy(alpha = .07f)))
+                    InstrumentMenuPane(Modifier.padding(12.dp).width(width.coerceAtMost(380.dp)),
+                        if (columns == 1) .98f else .76f) {
+                        for ((index, row) in functions.chunked(columns).withIndex()) {
+                            if (index > 0) Divider(color = ink.copy(alpha = .07f), thickness = .5.dp)
+                            Row(Modifier.height(IntrinsicSize.Max)) {
+                                for (item in row) {
+                                    if (item != row.first()) {
+                                        Box(Modifier.width(.5.dp).fillMaxHeight().background(ink.copy(alpha = .07f)))
+                                    }
+                                    val selected = current == item
+                                    val tint = if (selected) accent else ink
+                                    Row(Modifier.weight(1f).selectable(selected, role = Role.RadioButton) {
+                                        if (open && enabled) {
+                                            setOpen(false)
+                                            if (!selected) select(item)
                                         }
-                                        val selected = current == item
-                                        val tint = if (selected) accent else ink
-                                        Row(Modifier.weight(1f).selectable(selected, role = Role.RadioButton) {
-                                            if (open && enabled) {
-                                                setOpen(false)
-                                                if (!selected) select(item)
-                                            }
-                                        }.heightIn(min = 49.dp).padding(horizontal = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                                            MeasurementSymbol(item, tint)
-                                            Text(item.title, color = tint, fontSize = 16.sp)
-                                        }
+                                    }.heightIn(min = 49.dp).padding(horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                        MeasurementSymbol(item, tint)
+                                        Text(item.title, color = tint, fontSize = 16.sp)
                                     }
                                 }
                             }

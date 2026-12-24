@@ -2,8 +2,10 @@ package local.openhds.mobile
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.LinearEasing
@@ -32,24 +34,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+internal val signalGreen = Color(0xffbbf36e)
 val accent: Color @Composable get() = MaterialTheme.colors.primary
 val muted: Color @Composable get() = MaterialTheme.colors.secondary
 val ink: Color @Composable get() = MaterialTheme.colors.onSurface
 internal val selectionFill: Color @Composable get() =
-    if (MaterialTheme.colors.isLight) MaterialTheme.colors.surface else Color(0xff414147)
-internal val segmentTrackColor: Color @Composable get() = ink.copy(alpha = .07f)
+    if (MaterialTheme.colors.isLight) MaterialTheme.colors.surface else Color(0xff373a40)
+internal val segmentTrackColor: Color @Composable get() = ink.copy(alpha = .065f)
 internal val segmentTrackShape = RoundedCornerShape(13.dp)
 internal val segmentSelectionShape = RoundedCornerShape(10.dp)
-val panelShape = RoundedCornerShape(22.dp)
+val panelShape = RoundedCornerShape(18.dp)
+internal val scopeSettingsShape = RoundedCornerShape(16.dp)
 
 @Composable
-fun InstrumentTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    val colors = if (dark) darkColors(
-        primary = Color(0xff79baff), secondary = Color(0xffb4b6bf), background = Color(0xff0c0c0e),
-        surface = Color(0xff1c1c1e), onSurface = Color(0xfff5f5f7), onPrimary = Color(0xff091a32)
-    ) else lightColors(
-        primary = Color(0xff005fc9), secondary = Color(0xff5c606b), background = Color(0xfff2f2f7),
-        surface = Color.White, onSurface = Color(0xff17181c), onPrimary = Color.White
+fun InstrumentTheme(content: @Composable () -> Unit) {
+    val colors = darkColors(
+        primary = Color(0xffe6ecf3), secondary = Color(0xffb4b7bb), background = Color.Black,
+        surface = Color(0xff151619), onSurface = Color(0xfff6f7f8), onPrimary = Color(0xff101609)
     )
     MaterialTheme(colors, typography = Typography(
         body1 = androidx.compose.ui.text.TextStyle(fontSize = 16.sp),
@@ -60,12 +61,12 @@ fun InstrumentTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable 
 }
 
 @Composable
-fun Header(page: Page, connected: Boolean, select: (Page) -> Unit) {
+internal fun Header(connected: Boolean, exitPreview: (() -> Unit)? = null) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compact = maxWidth.value < 248 * LocalDensity.current.fontScale
+        val compact = maxWidth.value < (if (exitPreview == null) 264 else 343) * LocalDensity.current.fontScale
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Canvas(Modifier.size(32.dp).background(Brush.linearGradient(listOf(Color(0xff359bff),
-                Color(0xff0054c7))), RoundedCornerShape(9.dp)).padding(5.dp)) {
+            Canvas(Modifier.size(32.dp).background(Brush.linearGradient(listOf(Color(0xffdaff93),
+                Color(0xffa6e446))), RoundedCornerShape(9.dp)).padding(5.dp)) {
                 val path = Path().apply {
                     moveTo(0f, center.y)
                     lineTo(size.width * .22f, center.y)
@@ -74,53 +75,83 @@ fun Header(page: Page, connected: Boolean, select: (Page) -> Unit) {
                     lineTo(size.width * .78f, center.y)
                     lineTo(size.width, center.y)
                 }
-                drawPath(path, Color.White, style = androidx.compose.ui.graphics.drawscope.Stroke(
+                drawPath(path, Color.Black, style = androidx.compose.ui.graphics.drawscope.Stroke(
                     2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
             if (compact) Spacer(Modifier.weight(1f))
             else Text("OpenHDS", Modifier.padding(start = 9.dp).weight(1f), fontSize = 22.sp,
                 fontWeight = FontWeight.Bold, letterSpacing = (-.7).sp)
-            if (connected) Box(Modifier.size(8.dp).background(Color(0xff23b65e), RoundedCornerShape(50)))
-            Text(if (connected) "  HDS272S · USB" else "未连接", color = muted, fontSize = 13.sp)
-        }
-    }
-    val position by animateFloatAsState(page.ordinal.toFloat(), spring(.84f, 520f), label = "Instrument")
-    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
-    val capsule = RoundedCornerShape(50)
-    Box(Modifier.fillMaxWidth().clip(capsule).background(ink.copy(alpha = .065f)).padding(3.dp)) {
-        Box(Modifier.matchParentSize()) {
-            Box(Modifier.fillMaxHeight().fillMaxWidth(1f / Page.entries.size)
-                .graphicsLayer { translationX = direction * size.width * position }
-                .shadow(2.dp, capsule).background(selectionFill))
-        }
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max).selectableGroup()) {
-            for (tab in Page.entries) {
-                val active = tab == page
-                Box(Modifier.weight(1f).clip(capsule).selectable(active, enabled = connected,
-                    role = Role.Tab) { select(tab) }.heightIn(min = 46.dp).fillMaxHeight().padding(vertical = 5.dp),
-                    contentAlignment = Alignment.Center) {
-                    Text(tab.label, color = if (active) accent else ink, fontSize = 15.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+            if (exitPreview != null) {
+                StatusBadge("模拟数据", if (MaterialTheme.colors.isLight) Color(0xff874705) else Color(0xffffc274))
+                TextButton(onClick = exitPreview, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(if (compact) "转 USB" else "切换到 USB")
                 }
+            } else {
+                StatusBadge(if (connected) "HDS272S · USB" else "未连接",
+                    if (!connected) muted else if (MaterialTheme.colors.isLight) Color(0xff086846) else Color(0xff78e6ba))
             }
         }
     }
 }
 
-private val switchSlide = tween<Float>(550, easing = CubicBezierEasing(.5f, 1.4f, .5f, 1f))
-private val switchSpread = tween<Float>(600, easing = CubicBezierEasing(.6f, 0f, .3f, 1f))
+// Keep pointer feedback on the label, independent of its larger touch target.
+@Composable
+internal fun RowScope.ScopeTabLabel(text: String, active: Boolean, enabled: Boolean = true,
+                                    channelColor: Color? = null, select: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val hovered by source.collectIsHoveredAsState()
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    val tint = channelColor ?: ink
+    val label = when {
+        active || (enabled && (hovered || focused || pressed)) -> tint
+        else -> muted
+    }
+    Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
+        .selectable(active, interactionSource = source, indication = null,
+            enabled = enabled, role = Role.Tab, onClick = select),
+        contentAlignment = Alignment.Center) {
+        val shape = segmentSelectionShape
+        Text(text, Modifier.graphicsLayer {
+            scaleX = if (pressed) .94f else 1f
+            scaleY = scaleX
+        }.background(if (active && channelColor != null) tint.copy(alpha = .14f) else Color.Transparent, shape)
+            .then(if (focused) Modifier.border(1.dp, tint, shape) else Modifier)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+            color = label, fontSize = if (channelColor == null) 15.sp else 14.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
+    }
+}
+
+@Composable
+internal fun <T> SectionTabs(tabs: List<T>, selected: T, enabled: Boolean, label: (T) -> String, select: (T) -> Unit) {
+    val position by animateFloatAsState(tabs.indexOf(selected).toFloat(), spring(.84f, 520f), label = "选项位置")
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(1.dp).align(Alignment.BottomCenter).background(panelLine))
+        Box(Modifier.fillMaxWidth(1f / tabs.size).align(Alignment.BottomStart)
+            .graphicsLayer { translationX = direction * size.width * position }
+            .wrapContentWidth().width(32.dp).height(2.dp).background(ink, CircleShape))
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max).selectableGroup()) {
+            for (tab in tabs) {
+                ScopeTabLabel(label(tab), tab == selected, enabled) { select(tab) }
+            }
+        }
+    }
+}
+
+private val switchSlide = spring<Float>(dampingRatio = .84f, stiffness = 780f)
 
 @Composable
 fun InstrumentSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val target = if (checked) 1f else 0f
     val position by animateFloatAsState(target, switchSlide, label = "$label 滑块")
-    val spread by animateFloatAsState(target, switchSpread, label = "$label 填充")
-    val dot by animateFloatAsState(target, tween(500), label = "$label 圆点")
+    val spread by animateFloatAsState(target, tween(155), label = "$label 填充")
     val light = MaterialTheme.colors.isLight
     val off = if (light) Color(0xff686d78) else Color(0xff555862)
-    val on = if (light) Color(0xff21834b) else Color(0xff269653)
+    val on = if (light) Color(0xff21834b) else Color(0xff538016)
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     Box(Modifier.size(72.dp, 48.dp).semantics { contentDescription = label }
         .toggleable(checked, interactionSource = interaction, indication = null,
@@ -136,7 +167,7 @@ fun InstrumentSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit)
                 drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .18f), Color.Transparent),
                     endY = 5.dp.toPx()))
                 drawCircle(Color.White.copy(alpha = .78f), 1.5.dp.toPx(),
-                    center.copy(x = center.x + travel * (.5f - dot)))
+                    center.copy(x = center.x + travel * (.5f - position)))
             }
             Canvas(Modifier.size(24.dp).graphicsLayer {
                 translationX = 36.dp.toPx() * direction * (position - .5f)
@@ -166,9 +197,33 @@ fun InstrumentLayout(display: @Composable () -> Unit, controls: @Composable Colu
     }
 }
 
+internal val panelLine: Color @Composable get() = ink.copy(alpha = .085f)
+
 @Composable
-fun Group(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(panelShape).background(MaterialTheme.colors.surface)
+internal fun StatusBadge(text: String, color: Color, modifier: Modifier = Modifier) {
+    Row(modifier.background(color.copy(alpha = .11f), RoundedCornerShape(12.dp))
+        .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(7.dp).background(color, CircleShape))
+        Text(text, color = color, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+internal fun InstrumentDisplay(edgeToEdge: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    InstrumentTheme {
+        Column(Modifier.fillMaxWidth().clip(panelShape)
+            .background(Brush.linearGradient(listOf(Color(0xff22252a), scopePanelBackground, Color(0xff0e0f11))))
+            .border(1.dp, Brush.verticalGradient(listOf(Color(0xff414349), Color(0xff1c1e21))), panelShape)
+            .padding(horizontal = if (edgeToEdge) 0.dp else 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
+    }
+}
+
+@Composable
+fun Group(shape: Shape = panelShape, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().shadow(1.dp, shape).background(MaterialTheme.colors.surface)
+        .border(1.dp, panelLine, shape)
         .padding(horizontal = 16.dp, vertical = 6.dp), content = content)
 }
 
@@ -198,7 +253,7 @@ fun InstrumentSkeleton(page: Page) {
     InstrumentLayout(display = {
         when (page) {
             Page.OSC -> ScopeWaveformCard(null)
-            Page.DMM -> Group {
+            Page.DMM -> InstrumentDisplay {
                 KeyValue("测量值") { Placeholder(40) }
                 Box(Modifier.fillMaxWidth().height(70.dp), contentAlignment = Alignment.Center) {
                     Placeholder(166, 42)
@@ -206,14 +261,12 @@ fun InstrumentSkeleton(page: Page) {
                 Trend(emptyList())
                 KeyValue("量程") { Placeholder(108, 30) }
             }
-            Page.AG -> Group {
+            Page.AG -> InstrumentDisplay {
                 KeyValue("信号输出") { Placeholder(50, 30) }
                 Hairline()
                 Box(Modifier.height(75.dp), contentAlignment = Alignment.CenterStart) { Placeholder(130, 36) }
-                Spacer(Modifier.height(58.dp))
                 Placeholder(184, 18)
-                KeyValue("波形") { Placeholder(60) }
-                KeyValue("负载") { Placeholder(52) }
+                Spacer(Modifier.height(88.dp))
             }
         }
     }) {
@@ -226,20 +279,22 @@ fun InstrumentSkeleton(page: Page) {
                 Group { KeyValue("自动捕获") { Placeholder(40, 22) } }
             }
             Page.OSC -> {
-                Group {
-                    KeyValue("采集") { Placeholder(54) }
+                SectionTabs(ScopeSection.entries, ScopeSection.CAPTURE, false, ScopeSection::label) {}
+                Group(scopeSettingsShape) {
+                    KeyValue("采集") {
+                        Placeholder(48)
+                        Spacer(Modifier.width(24.dp))
+                        Placeholder(48)
+                    }
                     Hairline()
                     KeyValue("时基 / 格") { Placeholder(72) }
                 }
-                for (channel in listOf("CH1", "CH2")) {
-                    Group { KeyValue(channel, labelWeight = FontWeight.SemiBold) { Placeholder(42, 22) } }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Heading("边沿触发")
-                    Group { KeyValue("触发源") { Placeholder(56) } }
-                }
             }
             Page.AG -> {
+                Group {
+                    KeyValue("波形") { Placeholder(60) }
+                    KeyValue("负载") { Placeholder(52) }
+                }
                 Heading("信号参数")
                 Group {
                     for (label in listOf("频率 (Hz)", "幅度 (Vpp)", "偏置 (V)")) {
@@ -258,7 +313,7 @@ fun InstrumentSkeleton(page: Page) {
 @Composable
 fun MeterFooter(status: String, rawMode: Boolean, selectRaw: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(status, Modifier.weight(1f), color = muted, fontSize = 14.sp)
+        Box(Modifier.weight(1f)) { StatusBadge(status, accent) }
         val position by animateFloatAsState(
             targetValue = if (rawMode) 1f else 0f,
             animationSpec = spring(dampingRatio = .74f, stiffness = 520f),
@@ -280,7 +335,7 @@ fun MeterFooter(status: String, rawMode: Boolean, selectRaw: (Boolean) -> Unit) 
                 for (raw in listOf(false, true)) {
                     val emphasis = if (raw) position else 1f - position
                     Box(Modifier.weight(1f).selectable(rawMode == raw, role = Role.RadioButton) { selectRaw(raw) }
-                        .sizeIn(minWidth = 66.dp, minHeight = 44.dp).padding(horizontal = 12.dp),
+                        .sizeIn(minWidth = 66.dp, minHeight = 48.dp).padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center) {
                         Text(if (raw) "原始" else "防抖", color = lerp(muted, accent, emphasis.coerceIn(0f, 1f)),
                             fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -324,9 +379,10 @@ private fun LiveTrend(state: Reading, tick: Int) {
 
 @Composable
 fun Trend(values: List<Double>, resolution: Double = 1.0, progress: () -> Float = { 1f }) {
-    val color = accent
+    val color = signalGreen
     val line = muted.copy(alpha = .16f)
-    Canvas(Modifier.fillMaxWidth().height(72.dp).padding(horizontal = 5.dp, vertical = 9.dp)) {
+    Canvas(Modifier.fillMaxWidth().height(84.dp).background(plotBackground, MaterialTheme.shapes.small)
+        .padding(horizontal = 10.dp, vertical = 12.dp)) {
         for (index in 0..20) {
             val x = size.width * index / 20f
             val half = if (index % 5 == 0) 5.dp.toPx() else 2.dp.toPx()
@@ -362,6 +418,7 @@ fun Trend(values: List<Double>, resolution: Double = 1.0, progress: () -> Float 
         path.lineTo(points.first().x, size.height)
         path.close()
         drawPath(path, Brush.verticalGradient(listOf(color.copy(alpha = .18f), Color.Transparent)))
+        drawCircle(color.copy(alpha = .2f), 8.dp.toPx(), points.last())
         drawCircle(color, 4.dp.toPx(), points.last())
     }
 }

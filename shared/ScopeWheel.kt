@@ -52,8 +52,11 @@ internal fun ScopeWheel(label: String, raw: String, unit: String, choices: List<
     var sent by remember { mutableStateOf<Int?>(null) }
     val selected = goal ?: actual
     val latestSelect by rememberUpdatedState(select)
-    // Keep only the latest destination. Wait for each acquired frame before stepping again.
-    LaunchedEffect(goal, actual, waiting, enabled) {
+    // Portrait steps are absolute queue entries. Accumulate multiple inputs in
+    // one frame, then use the parent target even if this row leaves composition.
+    if (compact) {
+        SideEffect { goal = null }
+    } else LaunchedEffect(goal, actual, waiting, enabled) {
         if (waiting || !enabled) return@LaunchedEffect
         val destination = goal ?: return@LaunchedEffect
         if ((sent != null && sent != actual) || destination == actual) {
@@ -82,6 +85,7 @@ internal fun ScopeWheel(label: String, raw: String, unit: String, choices: List<
         val next = (current + delta).coerceIn(choices.indices)
         if (next == current) return false
         goal = next
+        if (compact) latestSelect(choices[next])
         return true
     }
     LaunchedEffect(selected, dragging) {

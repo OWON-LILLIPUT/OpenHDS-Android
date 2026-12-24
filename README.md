@@ -31,8 +31,11 @@ The three views above use sample data. The Windows client captured the waveform 
 
 | 想做什么 | 在手机上操作 |
 | --- | --- |
-| 看清波形 | 选择 **示波器**，打开 CH1，点击波形卡片进入全屏。点击 **AUTO** 让仪器自动调整时基、垂直档位和触发电平。 |
-| 测量并保存波形 | 点击 **测量**，移动 A、B 游标查看时间间隔和区间峰峰值。点击相机图标，截图保存在 `Pictures/OpenHDS`。 |
+| 看清波形 | 选择 **示波器**，打开 CH1，在波形下方的 **采集** 行点击 **AUTO**，让仪器自动调整时基、垂直档位和触发电平。源码构建版点击右上角 **全屏**，顶部也有 **AUTO**。 |
+| 连续调整（源码构建版） | 示波器设置可以连续点选。显示 **设置同步中** 时，选择框显示最新目标，波形仍来自仪器已返回的数据。切换到其他仪器模式会取消尚未发送的设置。 |
+| 实时测量（源码构建版） | 在示波器主页或全屏点击 **测量**，选择 CH1 或 CH2 并勾选项目。测量栏默认收起，点击波形左下角箭头展开。左右滑动浏览，长按拖动排序，两个通道各自保留勾选项和顺序。仪器逐项返回读数，无法确认的读数显示为 **—**。 |
+| 频率与时基 | 全屏时，点返回箭头右侧的时基调整时间档位。波形右上角显示当前通道频率，底栏显示采样率。**上次** 是当前连接中该通道最近一次确认的频率，仅供参考。切换通道会保留各自的记录。只有一个边沿且没有历史读数时显示 **周期不足**，可调大每格时间以观察更多周期。 |
+| 游标与截图 | 点锁定键左侧的双竖线箭头图标切换游标，移动 A、B 查看时间间隔和区间峰峰值。点击相机图标，截图保存在 `Pictures/OpenHDS`。 |
 | 观察电压波动 | 选择 **万用表 → 直流电压**，开启 **自动捕获** 查看最小值、平均值、最大值和波动。点击 **重置** 开始下一次统计。 |
 | 设置输出信号 | 选择 **信号发生器**，设置频率、幅度和偏置。**更换波形会立即开启输出**，请先确认接线和负载。 |
 
@@ -53,14 +56,25 @@ The three views above use sample data. The Windows client captured the waveform 
 
 | Task | Controls |
 | --- | --- |
-| View a signal | Select **示波器** (oscilloscope), enable CH1 and tap the waveform for full screen. **AUTO** asks the instrument to set the timebase, vertical scale and trigger level. |
-| Measure and save | Tap **测量** (measure) and move cursors A and B to read elapsed time and peak-to-peak voltage within the interval. The camera icon saves a screenshot to `Pictures/OpenHDS`. |
+| View a signal | Select **示波器** (oscilloscope), enable CH1 and tap **AUTO** in the **采集** (acquisition) row below the waveform. The instrument adjusts the timebase, vertical scale and trigger level. In the source build, tap **全屏** at the top right for full screen, where **AUTO** is also available in the top bar. |
+| Adjusting the scope (source build) | You can change several settings in succession. During **设置同步中** (syncing), controls show your latest choices and the waveform shows the last confirmed capture. Switching instrument modes cancels unsent scope changes. |
+| Live measurements (source build) | Tap **测量** on the scope page or in full screen, choose CH1 or CH2 and check items to pin. The bar starts collapsed. Tap the chevron at the lower left of the waveform to expand it. Swipe horizontally to browse or hold and drag to reorder. Each channel keeps its own selection and order. Readings update in sequence. Unconfirmed values appear as **—**. |
+| Frequency and timebase | In full screen, tap the timebase next to the back arrow to adjust it. The active channel frequency appears at the top right of the plot and the sample rate in the bottom bar. **上次** marks the last confirmed frequency for that channel in this session. Each channel keeps its own history. If only one edge is visible and no reference is available, **周期不足** indicates that you need a longer time window. |
+| Cursors and screenshots | Tap the double arrow between two vertical lines to the left of the lock to toggle cursors. Move A and B to read elapsed time and peak-to-peak voltage. The camera icon saves a screenshot to `Pictures/OpenHDS`. |
 | Track voltage variation | Select **万用表 → 直流电压** (multimeter → DC voltage). Enable **自动捕获** (auto capture) for minimum, average, maximum and spread. Tap **重置** to reset the statistics. |
 | Configure an output | Select **信号发生器** (signal generator) and set frequency, amplitude and offset. **Changing the waveform immediately enables output.** Check the wiring and load first. |
 
 **Troubleshooting**
 
 If you see “USB 未连接” (USB disconnected), check OTG and the data cable, close any other program using the instrument, reconnect and grant USB access. Tap **重新连接** (reconnect). If the scope works but the meter reports “未收到 OpenHDS 万用表数据”, check that the instrument firmware supports the OpenHDS `:DECode? M` query for meter readings.
+
+## Android Studio 离线调试 · Offline debugging
+
+在原项目选择 `app` 的 debug 变体和 Medium Phone，点击 Run。Android 模拟器（ranchu 或 goldfish）默认进入「示波器 · 模拟数据」。调试版真机默认走 USB，未连接时可点「进入示波器模拟」。发布版只走 USB。
+
+CH1 为 12.5 kHz 正弦波，CH2 为 6.25 kHz 方波。竖屏点波形或通道行选中通道，拖动平移、双指缩放仅改变本地视图，双击复位。点「游标」图标或长按定格测量，点「全屏」进入横屏。点「测量」按通道勾选，底栏单击切换通道、双击开关。暂停冻结相位，AUTO 恢复默认设置。测量按完整周期计算，游标读取屏幕选区。固定 1× 探头，触发电平仅作标记，不模拟真实触发、方波边沿时间、万用表或信号发生器。返回竖屏点「切换到 USB」才会尝试连接仪器。模拟器不能验证真机 OTG 或 USB 授权。
+
+Run the debug `app` on Medium Phone for an offline scope. Tap a trace to select it, drag or pinch to inspect it locally, or long press for cursors. Use the full-screen button for landscape mode. Return to portrait and choose USB to leave simulation. Physical devices default to USB. Release builds have no simulation entry.
 
 ## Windows
 

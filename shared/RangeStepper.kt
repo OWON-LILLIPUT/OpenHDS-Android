@@ -13,7 +13,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
@@ -87,59 +86,72 @@ internal fun RangeStepper(label: String, labels: List<String>, selected: Int,
         }
     }
 
-    val height = maxOf(48.dp, (22 * density.fontScale + 18).dp)
-    val fill = selectionFill
     val tint = accent
     val measurer = rememberTextMeasurer()
     val style = scopeReadingStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     val widest = remember(labels, measurer, density) {
         labels.maxOf { measurer.measure(it, style, softWrap = false).size.width }
     }
-    Box(Modifier.fillMaxWidth().height(height), contentAlignment = Alignment.Center) {
-        Box(Modifier.fillMaxWidth().height(height - 6.dp).background(segmentTrackColor, CircleShape))
-        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            Side(-1)
-            BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().then(control).pointerInput(density) {
-                try {
-                    detectHorizontalDragGestures(
-                        onDragEnd = { drag = 0f }, onDragCancel = { drag = 0f }
-                    ) { change, amount ->
-                        change.consume()
-                        drag += amount / density.density
-                    }
-                } finally {
-                    drag = 0f
+    val marker by animateFloatAsState(selected.toFloat(), tween(150), label = "当前档位")
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Canvas(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 3.dp).height(9.dp)) {
+            if (labels.size < 2) return@Canvas
+            val spacing = size.width / labels.lastIndex
+            labels.indices.forEach { index ->
+                val x = spacing * index
+                val major = index % 5 == 0 || index == labels.lastIndex
+                val h = if (major) 7.dp else 4.dp
+                drawLine(tint.copy(alpha = if (major) .62f else .34f), Offset(x, 0f),
+                    Offset(x, h.toPx()), 1.dp.toPx())
+            }
+            val x = spacing * marker.coerceIn(0f, labels.lastIndex.toFloat())
+            drawLine(signalGreen, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx(), StrokeCap.Round)
+        }
+    }
+    Row(Modifier.fillMaxSize().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Side(-1)
+        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().then(control).pointerInput(density) {
+            try {
+                detectHorizontalDragGestures(
+                    onDragEnd = { drag = 0f }, onDragCancel = { drag = 0f }
+                ) { change, amount ->
+                    change.consume()
+                    drag += amount / density.density
                 }
+            } finally {
+                drag = 0f
+            }
+        }, contentAlignment = Alignment.Center) {
+            val knobWidth = with(density) { maxOf(80.dp, widest.toDp() + 20.dp).coerceAtMost(maxWidth) }
+            val available = with(density) { (knobWidth - 12.dp).toPx() }
+            val fontSize = style.fontSize * (available / widest).coerceIn(.5f, 1f)
+            Box(Modifier.width(knobWidth).fillMaxHeight().graphicsLayer {
+                translationX = (offset + bounce.value).dp.toPx()
             }, contentAlignment = Alignment.Center) {
-                val knobWidth = with(density) { maxOf(80.dp, widest.toDp() + 20.dp).coerceAtMost(maxWidth) }
-                val available = with(density) { (knobWidth - 12.dp).toPx() }
-                val fontSize = style.fontSize * (available / widest).coerceIn(.5f, 1f)
-                Box(Modifier.width(knobWidth).height(height - 14.dp).graphicsLayer {
-                    translationX = (offset + bounce.value).dp.toPx()
-                }, contentAlignment = Alignment.Center) {
-                    Box(Modifier.matchParentSize().graphicsLayer {
-                        // Extend only the leading edge, keeping text at its natural scale.
-                        val shift = offset + bounce.value
-                        transformOrigin = TransformOrigin(if (shift > 0f) 0f else 1f, .5f)
-                        scaleX = 1f + (abs(shift) * .5f).coerceAtMost(14f).dp.toPx() / size.width
-                    }.shadow(2.dp, CircleShape).background(fill, CircleShape)
-                        .then(if (focused) Modifier.border(1.dp, tint, CircleShape) else Modifier))
-                    AnimatedContent(selected, modifier = Modifier.graphicsLayer {
-                        translationX = ((offset + bounce.value) * .08f).dp.toPx()
-                    }.clipToBounds(), transitionSpec = {
-                        val sign = if (targetState > initialState) 1 else -1
-                        val duration = if (direction == 0) 180 else 150
-                        (slideInVertically(tween(duration)) { it * sign } togetherWith
-                            slideOutVertically(tween(duration)) { -it * sign }).using(null)
-                    }, contentAlignment = Alignment.Center, label = "档位读数") { index ->
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Text(labels[index], color = tint, style = style, fontSize = fontSize,
-                                maxLines = 1, softWrap = false)
-                        }
+                Box(Modifier.fillMaxWidth().graphicsLayer {
+                    // Extend only the leading edge, keeping text at its natural scale.
+                    val shift = offset + bounce.value
+                    transformOrigin = TransformOrigin(if (shift > 0f) 0f else 1f, .5f)
+                    scaleX = 1f + (abs(shift) * .5f).coerceAtMost(14f).dp.toPx() / size.width
+                }.scopeChoiceThumb()
+                    .background(Brush.verticalGradient(listOf(Color(0xff44484e), Color(0xff25272c))), CircleShape)
+                    .border(1.dp, Brush.verticalGradient(listOf(Color(0xff686d75), Color(0xff31343a))), CircleShape)
+                    .then(if (focused) Modifier.border(1.dp, tint, CircleShape) else Modifier))
+                AnimatedContent(selected, modifier = Modifier.graphicsLayer {
+                    translationX = ((offset + bounce.value) * .08f).dp.toPx()
+                }.clipToBounds(), transitionSpec = {
+                    val sign = if (targetState > initialState) 1 else -1
+                    val duration = if (direction == 0) 180 else 150
+                    (slideInVertically(tween(duration)) { it * sign } togetherWith
+                        slideOutVertically(tween(duration)) { -it * sign }).using(null)
+                }, contentAlignment = Alignment.Center, label = "档位读数") { index ->
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text(labels[index], color = tint, style = style, fontSize = fontSize,
+                            maxLines = 1, softWrap = false)
                     }
                 }
             }
-            Side(1)
         }
+        Side(1)
     }
 }

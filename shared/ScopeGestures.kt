@@ -85,7 +85,7 @@ internal class ScopeInspection {
 // A single recognizer owns a contact from down to up. Moving beyond touch slop
 // pans immediately. The platform long-press timeout starts a cursor on a fixed frame.
 @Composable
-internal fun Modifier.inspectWaveform(view: ScopeInspection, screen: Screen, adjustments: ScopeAdjustments?): Modifier {
+internal fun Modifier.inspectWaveform(view: ScopeInspection, screen: Screen, adjustments: ScopeAdjustments?, card: Boolean = false): Modifier {
     val latest = rememberUpdatedState(screen)
     val haptic = LocalHapticFeedback.current
     return pointerInput(view, haptic, adjustments) {
@@ -197,6 +197,8 @@ internal fun Modifier.inspectWaveform(view: ScopeInspection, screen: Screen, adj
                     val delta = primary.position - (if (dragged) primary.previousPosition else start)
                     if (!dragged) {
                         if (delta.getDistance() <= viewConfiguration.touchSlop) continue
+                        // A vertical swipe starting on the grid belongs to the settings page.
+                        if (card && target == null && handle == null && abs(delta.y) > abs(delta.x)) break
                         cursor = handle
                         if (cursor == null &&
                             (adjustments == null || view.measure != null || abs(delta.y) > abs(delta.x))) {
@@ -221,7 +223,7 @@ internal fun Modifier.inspectWaveform(view: ScopeInspection, screen: Screen, adj
                 fingers.forEach { it.consume() }
             }
         }
-    }.pointerInput(view, adjustments) {
+    }.then(if (card) Modifier else Modifier.pointerInput(view, adjustments) {
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent()
@@ -242,5 +244,5 @@ internal fun Modifier.inspectWaveform(view: ScopeInspection, screen: Screen, adj
                 wheel.consume()
             }
         }
-    }
+    })
 }

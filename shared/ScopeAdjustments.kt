@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sign
+import java.math.RoundingMode
 
 internal enum class ScopeDeviceAxis(val prefix: String, val visibleCodes: Int, val channel: Int? = null) {
     TIME(":HORizontal", scopeColumns),
@@ -59,8 +60,20 @@ internal sealed interface ScopeAdjustment {
 
     data class Trigger(override val axis: ScopeDeviceAxis, val level: Double) : ScopeAdjustment {
         override fun setting(frame: Screen): Setting? {
-            if (frame.source != axis.name || quantity(frame.level) == level) return null
-            return Setting(":TRIGger:EDGe:LEVel", number(level) + "V")
+            if (frame.source != axis.name || !level.isFinite()) return null
+            val scale = axis.scale(frame)?.let(::quantity)?.takeIf { it > 0 } ?: return null
+            val step = triggerStep(scale)
+            val ticks = level.toBigDecimal().divide(step, 0, RoundingMode.HALF_UP)
+            val target = ticks * step
+            if (quantity(frame.level)?.let(::triggerReading) == target.toDouble()) return null
+
+            // HDS272S truncates the offset-inclusive code towards zero. At a boundary
+            // the firmware can lose one tick (160 mV -> 80 mV at 2 V/div).
+            // Move only the USB argument 1% of a tick into the intended bin.
+            val code = ticks + (axis.position(frame) ?: 0).toBigDecimal()
+            val argument = if (ticks.signum() == 0 || code.abs() >= (axis.visibleCodes / 2).toBigDecimal())
+                target else target + step.movePointLeft(2) * code.signum().toBigDecimal()
+            return Setting(triggerLevelPath, argument.stripTrailingZeros().toPlainString() + "V")
         }
 
         override fun matches(frame: Screen, setting: Setting): Boolean {
@@ -130,6 +143,12 @@ internal class ScopeAdjustments {
     var confirmed by mutableStateOf<Screen?>(null)
         private set
     val queued get() = pending.isNotEmpty()
+    fun interruptsCapture(triggerFrame: Boolean) =
+        if (triggerFrame) pending.any { it !is ScopeAdjustment.Trigger } else queued
+
+    fun discardPendingTrigger() {
+        pending = pending.filterNot { it is ScopeAdjustment.Trigger }
+    }
 
     fun add(change: ScopeAdjustment) {
         val last = pending.lastOrNull()
@@ -200,6 +219,8 @@ internal class ScopeAdjustments {
     }
 
     fun displayedAxis(frame: Screen, axis: ScopeDeviceAxis): ScopeAxis {
+        // Keep the last full window until samples captured at the new timebase arrive.
+        if (axis == ScopeDeviceAxis.TIME && changingScale(axis, frame)) return ScopeAxis()
         val settings = confirmed ?: frame
         if (confirmed == null && applying == null && pending.isEmpty()) return ScopeAxis()
         val actual = axis.position(frame) ?: 0

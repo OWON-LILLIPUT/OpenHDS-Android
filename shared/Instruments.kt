@@ -57,7 +57,8 @@ internal fun Wire.scopeHeader(): ScopeHeader {
         head.getJSONObject("SAMPLE").optString("SLOWMOVE").toIntOrNull())
 }
 
-internal fun Wire.readWaveform(header: ScopeHeader, interrupted: () -> Boolean): Screen? {
+internal fun Wire.readWaveform(header: ScopeHeader, readMetrics: () -> Unit = {},
+                               interrupted: () -> Boolean): Screen? {
     val slowCapture = header.postTriggerMillis() >= 1000
     var timedOut = false
     val channels = header.settings.channels.mapIndexed { i, ch ->
@@ -73,6 +74,8 @@ internal fun Wire.readWaveform(header: ScopeHeader, interrupted: () -> Boolean):
         } else ch
     }
     if (interrupted()) return null
+    if (!timedOut) readMetrics()
+    if (interrupted()) return null
     val running = exchange(":RUNNing?")
     check(running.isNotEmpty()) { "采集状态回读异常" }
     if (interrupted()) return null
@@ -80,7 +83,12 @@ internal fun Wire.readWaveform(header: ScopeHeader, interrupted: () -> Boolean):
     if (after.enabled != header.enabled || !header.settings.sameSetup(after.settings) ||
         (after.slowMove == -1) != (header.slowMove == -1)) return null
     if (running == "RUN" && timedOut) return null
-    return header.settings.copy(channels = channels, running = running == "RUN")
+    // A new timebase can be visible one header before its counter settles.
+    // Use the counter from the final, setup-checked header of this acquisition.
+    val captured = channels.mapIndexed { index, trace ->
+        trace.copy(frequency = after.settings.channels[index].frequency)
+    }
+    return header.settings.copy(channels = captured, running = running == "RUN")
 }
 
 fun Wire.screen(): Screen {
